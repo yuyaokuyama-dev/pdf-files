@@ -223,7 +223,14 @@ html[data-ui="xlarge"] .tool { width: 82px; font-size: 13.5px; padding: 10px 0 6
 html[data-ui="xlarge"] .tool svg { width: 36px; height: 36px; }
 html[data-ui="xlarge"] .btn { min-height: 54px; font-size: 17px; }
 html[data-ui="xlarge"] .btn.icon { width: 54px; }
-@media print { body { display: none; } }
+/* 印刷: アプリの「印刷」で作った #printRoot だけを出す(js/print.js が用紙の大きさなどのCSSを足す)。
+   ブラウザのメニューから直接印刷したときは、アプリの画面ではなく案内だけを出す */
+.print-note { display: none; }
+@media print {
+  body > *:not(#printRoot):not(#printNote) { display: none !important; }
+  body:not(:has(#printRoot)) > #printNote { display: block !important; padding: 40px; font-size: 14pt; color: #000; }
+  body:has(#printRoot) > #printNote { display: none !important; }
+}
 
 /* ---------- ファイル名表示 ---------- */
 .docname { max-width: 32vw; min-width: 0; height: 32px; padding: 0 10px; border: 0; background: transparent; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 8px; cursor: pointer; }

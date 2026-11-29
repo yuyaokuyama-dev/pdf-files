@@ -130,7 +130,7 @@ footer { grid-column: 1 / -1; color: var(--muted); font-size: 13px; text-align: 
     <div class="mark" aria-hidden="true"><svg viewBox="0 0 26 32"><path d="M2 2h14l8 8v20H2z" fill="#fff"/><path d="M16 2v8h8" fill="none" stroke="#d42a2a" stroke-width="1.5"/></svg></div>
     <div>
       <h1><b>PDF Files</b> 使い方マニュアル</h1>
-      <p><span class="applink"><a href="./">アプリを開く</a> ・ </span>対象バージョン v1.47.0(2026-11-18)・iPhone / iPad / Windows / Android / Mac</p>
+      <p><span class="applink"><a href="./">アプリを開く</a> ・ </span>対象バージョン v1.48.0(2026-11-29)・iPhone / iPad / Windows / Android / Mac</p>
     </div>
   </header>
 
@@ -371,6 +371,7 @@ footer { grid-column: 1 / -1; color: var(--muted); font-size: 13px; text-align: 
           <tr><td>DXFで書き出す</td><td>描いた図形をCAD用のDXFファイル(AutoCAD 2007形式)にして保存します。書き出すページを選びます。<b>縮尺を設定したページは実寸(mm)</b>、未設定のページは用紙上の寸法(mm)です。線・四角・円・楕円・円弧・多角形・ポリライン・雲・文字・寸法・引出線を、レイヤー・色・線の太さ・線種つきで出します。写真・スタンプ・署名と、塗りつぶし・ハッチングは含まれません。寸法は線と文字に分けて出力します。「元のPDFの線も含める」を選ぶと、図面PDFなどの線を別レイヤー「PDF元図」として一緒に出します(文字・画像・塗りは含まれません)。</td></tr>
           <tr><td>画像・SVGで書き出す</td><td>選んだ1ページを PNG・JPEG・SVG のファイルにします。解像度(72/150/300dpi)と、元のPDFの絵を含めるかどうかを選べます。SVGは描いた図形が線のまま残り、拡大しても劣化しません。複数ページをまとめて出すときは、ページ一覧でページを選んで PDF で書き出します。</td></tr>
           <tr><td>Gmailでメール送信</td><td>PDFを添付してGmailで送ります。添付できるのは約24MBまでです。</td></tr>
+          <tr><td>印刷</td><td>書き込み・図形・文字・寸法・署名・印影・写真を反映して印刷します(非表示にしたレイヤーは印刷されません)。<b>すべてのページ</b>・<b>表示中のページ</b>・<b>ページ一覧でチェックしたページ</b>・<b>ページ指定</b>(例: 1-3, 5)から選べます。パソコンでは画質(標準150dpi/高画質300dpi)を選ぶと印刷画面が開きます。用紙の大きさと向きはページごとに合わせるので、縦と横が混ざったファイルもそのまま印刷できます。縮尺どおりに出したいときは、印刷画面で倍率を「100%」、余白を「なし」にします。iPhone・iPadでは<span class="ui">印刷の準備</span>→<span class="ui">印刷する</span>を押し、開いたメニューから<span class="ui">プリント</span>を選びます(AirPrint)。パソコンでは <kbd>Ctrl</kbd>+<kbd>P</kbd> でも開けます。</td></tr>
           <tr><td>ファイル名を変更</td><td>表示中のPDFの名前を変えます。</td></tr>
         </tbody>
       </table></div>
@@ -493,6 +494,7 @@ footer { grid-column: 1 / -1; color: var(--muted); font-size: 13px; text-align: 
           <tr><td><kbd>Ctrl</kbd>+<kbd>Y</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>やり直し</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>このページの図形をすべて選ぶ</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd></td><td>選んだ図形を複製</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd></td><td>印刷(編集内容を反映)</td></tr>
           <tr><td><kbd>V</kbd> <kbd>W</kbd> <kbd>N</kbd> <kbd>L</kbd> <kbd>R</kbd> <kbd>C</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>O</kbd> <kbd>T</kbd> <kbd>Q</kbd> <kbd>D</kbd> <kbd>E</kbd> <kbd>H</kbd></td><td>ツールを切り替え(V=選択 / W=範囲選択 / N=ペン / L=線 / R=四角 / C=丸 / A=円弧 / P=多角形 / O=雲 / T=文字 / Q=引出線 / D=寸法線 / E=消しゴム / H=移動)</td></tr>
           <tr><td><kbd>J</kbd> / <kbd>X</kbd></td><td>選んだ線を結合 / 分解</td></tr>
           <tr><td><kbd>M</kbd> / <kbd>K</kbd></td><td>選んだ図形を、基点を指定して移動 / コピー</td></tr>

@@ -19,6 +19,7 @@ import { textMetrics, serializeOverlay } from "./render.js";
 import * as G from "./google.js";
 import { APP_VERSION, APP_DATE } from "./version.js";
 import { browseDrive } from "./drivebrowse.js";
+import { parsePageRange, isIOSLike, buildPrintRoot, startPrint, cleanupPrint } from "./print.js";
 import { makeScale, formatLength, PAPERS, guessPaper, scaleFromPaper } from "./geometry.js";
 import { fileToDataUrl, downscaleToDataUrl, stampFromImage, makeHankoDataUrl, loadImage, renderPageJpeg } from "./raster.js";
 import { createPad } from "./pad.js";
@@ -594,6 +595,13 @@ function wireTopbar() {
   wirePanelButtons();
   $("#btnFile").onclick = (e) => fileMenu(e.currentTarget);
   $("#btnSave").onclick = (e) => saveMenu(e.currentTarget);
+  // Ctrl+P(Mac は ⌘+P): ブラウザの印刷ではなく、編集内容を反映した印刷を出す
+  document.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "p") return;
+    if ($("#app").hidden || !S.model.pages.length) return;
+    e.preventDefault();
+    if (!document.querySelector("#dialogs dialog")) printDoc();
+  }, true);
   $("#btnUser").onclick = (e) => userMenu(e.currentTarget);
   $("#emptyOpen").onclick = openPicker;
   $("#emptyHistory").onclick = openHistory;
@@ -1370,6 +1378,7 @@ function saveMenu(anchor) {
     { label: "DXFで書き出す(描いた図形・CAD用)", icon: "download", onClick: exportDxf, disabled: !has },
     { label: "画像・SVGで書き出す(ページ単位)", icon: "download", onClick: exportPageImage, disabled: !has },
     { label: "Gmailでメール送信", icon: "mail", onClick: mailPdf, disabled: !has },
+    { label: isIOSLike() ? "印刷…" : "印刷…(Ctrl+P)", icon: "print", onClick: printDoc, disabled: !has },
     { sep: true },
     { label: "ファイル名を変更", icon: "text", onClick: renameDoc, disabled: !has },
   ], { align: "right" });
@@ -2230,6 +2239,142 @@ async function exportPageImage() {
   const how = await deliverFile(bytes, name, type);
   if (how === "cancel") return;
   toast(`${name}(${fmtBytes(bytes.length)})を書き出しました`);
+}
+
+/* =========================================================
+ * 印刷
+ * ======================================================= */
+/**
+ * 編集内容(手書き・図形・文字・寸法・署名・印影・写真)を反映して印刷する。非表示のレイヤーは印刷しない。
+ * パソコン: ページを画像にして印刷画面を出す(用紙の大きさ・向きはページごと)。
+ * iPhone / iPad: 焼き込んだPDFを作り、共有メニューの「プリント」で印刷する(できない環境ではパソコンと同じ方法)。
+ */
+async function printDoc() {
+  const m = S.model;
+  if (!m.pages.length) return;
+  S.editor.finishTextEdit?.();
+  const total = m.pages.length;
+  const cur = Math.max(0, m.pages.findIndex((p) => p.id === S.editor.curPageId));
+  const checked = m.pages.map((p, i) => (S.thumbs?.checked?.has(p.id) ? i : -1)).filter((i) => i >= 0);
+  const ios = isIOSLike();
+  const shareOk = ios && typeof navigator.canShare === "function"
+    && navigator.canShare({ files: [new File([new Uint8Array(1)], "x.pdf", { type: "application/pdf" })] });
+  const last = S.settings.printRange;
+  const mode0 = last === "checked" && !checked.length ? "all" : ["all", "current", "checked", "range"].includes(last) ? last : "all";
+  const dpi0 = S.settings.printDpi === 300 ? 300 : 150;
+  const opt = (v, title, note, extra = "") => `<label class="opt"><input type="radio" name="prRange" value="${v}"${v === mode0 ? " checked" : ""}><div><b>${title}</b><span>${note}</span>${extra}</div></label>`;
+  let sel = null;
+  const ok = await dialog({
+    title: "印刷",
+    body: `<div class="field">印刷するページ</div>
+      <div class="opts">
+        ${opt("all", `すべてのページ(${total}ページ)`, "ファイルの全ページを印刷します。")}
+        ${opt("current", `表示中のページ(${cur + 1}ページ目)`, "いま画面に出ているページだけを印刷します。")}
+        ${checked.length ? opt("checked", `ページ一覧でチェックしたページ(${checked.length}ページ)`, checked.map((i) => i + 1).join(", ")) : ""}
+        ${opt("range", "ページを指定", `例: 1-3, 5(1〜${total})`, `<input type="text" id="prPages" inputmode="numeric" autocomplete="off" placeholder="1-3, 5" value="${esc(S.settings.printPages || "")}" style="margin-top:6px;width:100%">`)}
+      </div>
+      ${shareOk ? "" : `<label class="field" style="margin-top:12px">画質<select id="prDpi">
+        <option value="150"${dpi0 === 150 ? " selected" : ""}>標準(150dpi・速い)</option>
+        <option value="300"${dpi0 === 300 ? " selected" : ""}>高画質(300dpi・図面の細い線もくっきり。時間がかかります)</option>
+      </select></label>`}
+      <p class="note">${shareOk
+        ? "書き込み・図形・文字・署名などを反映したPDFを作り、共有メニューを開きます。メニューの「プリント」を選ぶと印刷できます(AirPrint)。"
+        : "書き込み・図形・文字・署名などを反映して印刷します。用紙の大きさと向きはページに合わせます(A4の図面はA4用紙に実寸で印刷)。印刷画面で倍率を「100%」・余白を「なし」にすると、縮尺どおりに出ます。"}非表示にしたレイヤーは印刷されません。</p>`,
+    onOpen: (d) => {
+      const inp = d.querySelector("#prPages");
+      inp.addEventListener("focus", () => { d.querySelector('input[name="prRange"][value="range"]').checked = true; });
+    },
+    buttons: [{ label: "キャンセル", value: null }, { label: shareOk ? "印刷の準備" : "印刷", value: true, primary: true, action: (d) => {
+      const mode = d.querySelector('input[name="prRange"]:checked')?.value || "all";
+      const text = d.querySelector("#prPages").value;
+      let idx;
+      if (mode === "current") idx = [cur];
+      else if (mode === "checked") idx = checked;
+      else if (mode === "range") {
+        const r = parsePageRange(text, total);
+        if (r.error) {
+          toast(r.error, { error: true });
+          return false;
+        }
+        idx = r.pages;
+      } else idx = m.pages.map((_, i) => i);
+      sel = { mode, text, idx, dpi: shareOk ? 150 : +d.querySelector("#prDpi").value };
+    } }],
+  });
+  if (!ok || !sel?.idx.length) return;
+  S.settings.printRange = sel.mode;
+  S.settings.printPages = sel.text;
+  if (!shareOk) S.settings.printDpi = sel.dpi;
+  S.store.setSetting("settings", S.settings);
+  const ids = sel.idx.map((i) => m.pages[i].id);
+  if (shareOk) return printViaShare(ids);
+  return printViaBrowser(ids, sel.dpi);
+}
+
+/** パソコン(と共有できない環境): ページを画像にして印刷画面を出す */
+async function printViaBrowser(ids, dpi) {
+  const m = S.model;
+  const pages = ids.map((id) => m.page(id)).filter(Boolean);
+  const b = busy("印刷の準備中…");
+  try {
+    await buildPrintRoot(pages.map((page) => ({
+      w: page.w,
+      h: page.h,
+      render: async () => {
+        const pdfPage = await getPdfPage(page);
+        const overlay = page.shapes.length ? serializeOverlay(page, m.images, page.w, page.h, m.layers) : null;
+        const rot = ((page.baseRot || 0) + page.rot) % 360;
+        const r = await renderPageJpeg({ pdfPage, rotation: rot, w: page.w, h: page.h, overlaySvg: overlay, dpi, quality: 0.92 });
+        return r.bytes;
+      },
+    })), { onProgress: (p, msg) => b.update(p, msg) });
+  } catch (e) {
+    console.error(e);
+    cleanupPrint();
+    return toast(`印刷の準備に失敗しました: ${e.message}`, { error: true });
+  } finally {
+    b.close();
+  }
+  // Safari は、時間のかかる処理の後に自動で印刷画面を出せないことがあるので、ボタンを押してもらう
+  const needTap = isIOSLike() || (/Safari\//.test(navigator.userAgent) && !/Chrome|Chromium|Edg\//.test(navigator.userAgent));
+  if (!needTap) return startPrint();
+  const go = await dialog({
+    title: "印刷の準備ができました",
+    body: `<p>${pages.length}ページを印刷します。</p>`,
+    buttons: [{ label: "キャンセル", value: null }, { label: "印刷する", value: true, primary: true, action: () => { startPrint(); } }],
+  });
+  if (!go) cleanupPrint();
+}
+
+/** iPhone / iPad: 焼き込んだPDFを作り、共有メニュー(「プリント」)へ渡す */
+async function printViaShare(ids) {
+  const b = busy("印刷用のPDFを作成中…");
+  let res;
+  try {
+    const m = S.model;
+    const pages = ids.map((id) => m.page(id)).filter(Boolean);
+    const out = await exportPdf({ meta: { name: m.meta.name }, pages, sources: m.sources, images: m.images, layers: m.layers }, { level: "standard", onProgress: (p, msg) => b.update(p, msg) });
+    res = { bytes: out.bytes, count: pages.length };
+  } catch (e) {
+    console.error(e);
+    return toast(`印刷用のPDFを作れませんでした: ${e.message}`, { error: true });
+  } finally {
+    b.close();
+  }
+  const name = S.model.meta.name.replace(/\.pdf$/i, "").replace(/[\\/:*?"<>|]/g, "_") + ".pdf";
+  const file = new File([res.bytes], name, { type: "application/pdf" });
+  // 共有メニューはボタンを押した直後にしか開けないので、もう一度押してもらう
+  await dialog({
+    title: "印刷の準備ができました",
+    body: `<p>${res.count}ページのPDFを作りました。「印刷する」を押して、開いたメニューから<b>「プリント」</b>を選んでください。</p>`,
+    buttons: [{ label: "キャンセル", value: null }, { label: "印刷する", value: true, primary: true, action: () => {
+      navigator.share({ files: [file], title: name }).catch((e) => {
+        if (e?.name === "AbortError") return;
+        console.warn("share", e);
+        toast("共有メニューを開けませんでした。もう一度お試しください", { error: true });
+      });
+    } }],
+  });
 }
 
 /* =========================================================
