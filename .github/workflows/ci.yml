@@ -62,6 +62,7 @@ jobs:
           node tests/e2e-print.mjs
           node tests/e2e-launch.mjs
           node tests/e2e-mobile.mjs
+          node tests/e2e-toolsettings.mjs
           node tests/e2e-eraser.mjs
           node tests/e2e-docs.mjs
           node tests/e2e-sticky.mjs
