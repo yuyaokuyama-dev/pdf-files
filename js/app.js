@@ -387,6 +387,7 @@ function initUI() {
     onManageStamps: manageStamps,
     onStampWidth: setStampWidth,
     onToast: toast,
+    compact: compactProps,
   });
 
   buildTools();
@@ -459,11 +460,18 @@ function buildTools() {
     getShortcut: (id) => S.shortcutMap?.[id],
     onPick: (id, b) => {
       if (id === "camera") return photoMenu(b);
+      // iPhoneなど狭い画面: 1回目はツールを選ぶだけ。選択中のツールをもう一度押すと設定(色・太さなど)を開く/閉じる
+      const ed = S.editor;
+      if (compactProps() && id === ed.tool && !ed.returnTool) return S.props.toggle();
       if (id === "stamp") return enterStampTool();
       S.editor.setTool(id);
     },
   });
   highlightTools();
+}
+/** 設定パネルを画面下に出す狭い画面(iPhoneなど・css/app.css の max-width: 800px)か。横向きのiPhoneも含める */
+function compactProps() {
+  return matchMedia("(max-width: 800px)").matches || (matchMedia("(pointer: coarse)").matches && Math.min(innerWidth, innerHeight) < 600);
 }
 /** いま選んでいるツールを光らせる(作成直後の調整中は、戻り先のツールを光らせたままにする) */
 function highlightTools() {
@@ -546,7 +554,7 @@ function wireEditorEvents() {
     if (ed.returnTool) showHint(`色や太さなどを調整できます。何もない所をタップすると確定して「${TOOLS.find((x) => x.id === ed.returnTool)?.label || ""}」に戻ります`, 3800);
     else if (t === "polygon") showHint(def.hint, 0, [{ label: "完了", primary: true, onClick: () => ed.finishPolygon() }, { label: "取消", onClick: () => ed.cancelPolygon() }]);
     else if (t === "polyline") showHint(def.hint, 0, polylineButtons());
-    else showHint(def?.hint || "", 3800);
+    else showHint(def?.hint && compactProps() && S.props?.context() ? `${def.hint}(もう一度押すと色や太さなどの設定)` : def?.hint || "", 3800);
   });
   const polylineButtons = () => [{ label: "完了", primary: true, onClick: () => ed.finishPolygon() }, { label: "閉じる", onClick: () => ed.finishPolygon(true) }, { label: "取消", onClick: () => ed.cancelPolygon() }];
   ed.on("polygon-state", (n) => {

@@ -47,8 +47,10 @@ function setArcRadius(sh, r) {
 }
 
 export class Props {
-  constructor({ el, editor, getStamps, onPickStamp, onManageStamps, onStampWidth, onToast }) {
+  /** compact(): iPhoneなど狭い画面か。狭い画面ではツールを選んでもパネルを開かず、同じツールをもう一度押すと開く(toggle) */
+  constructor({ el, editor, getStamps, onPickStamp, onManageStamps, onStampWidth, onToast, compact }) {
     this.el = el;
+    this.compact = compact || (() => false);
     this.editor = editor;
     this.getStamps = getStamps;
     this.onPickStamp = onPickStamp;
@@ -60,7 +62,7 @@ export class Props {
     this.modOpen = false;
     el.addEventListener("toggle", (e) => e.target.classList?.contains("modbox") && (this.modOpen = e.target.open), true);
     editor.on("selection", () => ((this.dismissed = false), this.refresh()));
-    editor.on("tool", () => ((this.dismissed = false), this.refresh()));
+    editor.on("tool", () => ((this.dismissed = this.compact()), this.refresh()));
     editor.on("layer-current", () => this.refresh());
     editor.on("snap-config", () => this.refresh());
     editor.model && this.bindModel();
@@ -579,6 +581,15 @@ export class Props {
       }
       default: break;
     }
+  }
+
+  /** ツールの設定パネルを開く・閉じる(狭い画面で、選択中のツールをもう一度押したとき) */
+  toggle() {
+    this.dismissed = !this.dismissed;
+    this.refresh();
+  }
+  get shown() {
+    return !this.el.hidden;
   }
 
   async refresh() {
