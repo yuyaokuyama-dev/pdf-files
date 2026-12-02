@@ -2,7 +2,7 @@
 import { KeyMatcher, resolveShortcuts } from "./shortcuts.js";
 import { defaultAngleRadius, angleBetween, chainDims, circleDimPts, dimValueText, refreshedDimText } from "./dimx.js";
 import {
-  dist, mid, rectPoints, distToSegment, createPenFilter, measure as measureLen, bbox, dimensionGeometry, dimOpts, simplify,
+  dist, mid, rectPoints, distToSegment, createPenFilter, measure as measureLen, bbox, dimensionGeometry, dimOpts,
   arcGeometry, arcAngleOf, arcBounds, clampSweep, ARC_MIN, ARC_MAX, eraseStroke,
   arcThrough, regularPolygonPts, ellipsePolygonPts, formatLength,
 } from "./geometry.js";
@@ -920,8 +920,9 @@ export class Editor {
     const small = dist(g.p0, p1) * this.zoom < 4; // クリックかドラッグかは画面上の距離で決める(拡大すれば、狭い寸法も描ける)
 
     if (tool === "pen") {
+      // 描画中の下書きとまったく同じ点列で確定する。ここで点を間引くと(中点法の曲線は点が減るほど角を内側へ丸めるため)
+      // 指/ペンを離した瞬間に線が縮んで見える。点の間引きは入力時のフィルター(minDist)で済んでいる
       let pts = g.pts;
-      if (pts.length > 2) pts = simplify(pts, 0.25);
       if (pts.length === 1) pts = [pts[0], [pts[0][0] + 0.01, pts[0][1]]];
       this.model.addShape(pageId, { type: "pen", pts, style: { ...this.style } });
       return;
