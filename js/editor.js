@@ -4,16 +4,23 @@ import { defaultAngleRadius, angleBetween, chainDims, circleDimPts, dimValueText
 import {
   dist, mid, rectPoints, distToSegment, createPenFilter, measure as measureLen, bbox, dimensionGeometry, dimOpts,
   arcGeometry, arcAngleOf, arcBounds, clampSweep, ARC_MIN, ARC_MAX, eraseStroke,
-  arcThrough, regularPolygonPts, ellipsePolygonPts, formatLength,
+  arcThrough, regularPolygonPts, ellipsePolygonPts, formatLength, smoothPathBuilder,
 } from "./geometry.js";
 import { renderShape, renderShapes, shapeBounds, shapeVertices, textMetrics, textCorners, fontCss, labelFor, arcLines } from "./render.js";
 import { normRect, pickByRect, pickByLasso, shapePolyline } from "./select.js";
-import { isLayerLocked, isLayerVisible, BL_KEYS, stampNewShape } from "./layers.js";
+import { isLayerLocked, isLayerVisible, BL_KEYS, stampNewShape, visibleShapes } from "./layers.js";
 import { DrawAid, DYN_TOOLS } from "./drawaid.js";
 import { LEADER_DEFAULT } from "./leader.js";
 import { moveM, rotateM, scaleM, mirrorM, applyM, transformShape, rectArray, polarArray, offsetShape, trimPolyline, trimRing, trimArc, extendPolyline, filletLines, chamferLines, stretchShape, roundCorners, splitPolyline, joinChains, explodeShape } from "./modify.js";
 
 const NS = "http://www.w3.org/2000/svg";
+/**
+ * ペンで点を足す最小の間隔(ページ座標pt)。画面上でおよそ0.8px未満の動きは点にしない。
+ * 縮小表示(iPhoneの全体表示など)では画面1pxが1pt以上になるため、ptで固定すると1画の点が必要以上に増えて重くなる
+ */
+export function penMinDist(zoom) {
+  return Math.max(0.6, 0.8 / (zoom || 1));
+}
 const DRAW_TOOLS = new Set(["pen", "line", "arrow", "rect", "ellipse", "arc", "cloud", "polygon", "polyline", "text", "leader", "dim", "calib", "measure", "sign", "stamp"]);
 const LINE_TOOLS = new Set(["line", "arrow", "arc", "dim", "calib", "measure"]);
 const MAX_PIXELS = 16_000_000;
@@ -212,10 +219,14 @@ export class Editor {
     const layer = sv("g", { class: "layer" });
     const draft = sv("g", { class: "draft", "pointer-events": "none" });
     const ui = sv("g", { class: "ui" });
-    svg.append(layer, draft, ui);
+    svg.append(layer, ui);
+    // 描いている途中の線(下書き)は、図形とは別の SVG に重ねて描く。同じ SVG だと、書いている線が伸びるたびに
+    // その下にある書き込み済みの線まで描き直しになり、書き込みが多いページほどペンが指に追いつかなくなる
+    const draftSvg = sv("svg", { class: "overlay draftsvg", viewBox: `0 0 ${page.w} ${page.h}`, preserveAspectRatio: "none", "pointer-events": "none", "aria-hidden": "true" });
+    draftSvg.append(draft);
     const no = document.createElement("div");
     no.className = "pageno";
-    wrap.append(canvas, svg, no);
+    wrap.append(canvas, svg, draftSvg, no);
     const el = { wrap, canvas, svg, layer, draft, ui, no, renderedScale: 0, task: null, token: 0 };
     this.els.set(page.id, el);
     svg.addEventListener("pointerdown", (e) => this.onPointerDown(e, page.id));
@@ -248,9 +259,22 @@ export class Editor {
   refreshLayer(page, force = false) {
     const el = this.els.get(page.id);
     if (!el) return;
-    const sig = JSON.stringify(page.shapes) + JSON.stringify(page.scale) + JSON.stringify(this.model.layers);
-    if (!force && this.sigs.get(page.id) === sig) return;
-    this.sigs.set(page.id, sig);
+    // 図形ごとの署名で、前回描いたものと比べる。末尾に図形が足されただけ(ペンで1画書いた等)なら、足された分だけ描く。
+    // 毎回ページ全体を描き直すと、書き込みが増えるほど1画ごとの処理が重くなり、iPhoneでペンが追いつかなくなる
+    const base = JSON.stringify(page.scale) + JSON.stringify(this.model.layers) + "|" + (this.editingId || "");
+    const shapes = page.shapes.map((s) => JSON.stringify(s));
+    const prev = this.sigs.get(page.id);
+    if (!force && prev && prev.base === base && prev.shapes.length <= shapes.length && prev.shapes.every((x, i) => x === shapes[i])) {
+      if (prev.shapes.length === shapes.length) return;
+      const opts = { page, images: this.model.images, layers: this.model.layers };
+      for (const sh of visibleShapes(page.shapes.slice(prev.shapes.length), this.model.layers)) {
+        if (this.editingId && this.editingId === sh.id) continue;
+        renderShape(sh, el.layer, opts);
+      }
+      this.sigs.set(page.id, { base, shapes });
+      return;
+    }
+    this.sigs.set(page.id, { base, shapes });
     renderShapes(page.shapes, el.layer, { page, images: this.model.images, exclude: this.editingId, layers: this.model.layers });
   }
 
@@ -577,7 +601,7 @@ export class Editor {
       start = this.clampToPage(r.p, pageId);
       mark = r.mark;
     }
-    this.g = { kind: "create", tool, pageId, p0: start, pts: [start], id: e.pointerId, filter: createPenFilter(), snapPts, mark };
+    this.g = { kind: "create", tool, pageId, p0: start, pts: [start], id: e.pointerId, filter: createPenFilter({ minDist: penMinDist(this.zoom) }), snapPts, mark };
     if (tool === "pen") this.g.filter.add(start);
     el.svg.setPointerCapture?.(e.pointerId);
     const move = (ev) => this.createMove(ev);
@@ -810,14 +834,18 @@ export class Editor {
   createMove(ev) {
     const g = this.g;
     if (!g || ev.pointerId !== g.id) return;
-    let p = this.clampToPage(this.pt(ev, g.pageId), g.pageId);
     if (g.tool === "pen") {
+      // 画面→ページ座標の変換は1イベントに1回だけ求める(getScreenCTM は描画の確定を待つので、まとめて来た点ごとに呼ぶと重い)
+      const m = this.els.get(g.pageId).svg.getScreenCTM()?.inverse();
+      if (!m) return;
       const events = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [ev];
       for (const ce of events.length ? events : [ev]) {
-        const q = g.filter.add(this.clampToPage(this.pt(ce, g.pageId), g.pageId));
+        const dp = new DOMPoint(ce.clientX, ce.clientY).matrixTransform(m);
+        const q = g.filter.add(this.clampToPage([dp.x, dp.y], g.pageId));
         if (q) g.pts.push(q);
       }
     } else {
+      let p = this.clampToPage(this.pt(ev, g.pageId), g.pageId);
       if (g.snapPts) {
         const r = this.aid.resolve(p, { pts: g.snapPts, p0: g.p0, ev, polar: LINE_TOOLS.has(g.tool) });
         p = this.clampToPage(r.p, g.pageId);
@@ -877,6 +905,19 @@ export class Editor {
     const g = this.g;
     if (!g) return;
     const el = this.els.get(g.pageId);
+    if (g.tool === "pen") {
+      // ペンの下書き: 1本の path の d だけを、増えた点の分だけ書き足して更新する(毎フレーム作り直さない)
+      const d = (g.penPath ||= smoothPathBuilder())(g.pts.length ? g.pts : [g.p0]);
+      if (g.draftPath?.isConnected) {
+        g.draftPath.setAttribute("d", d);
+        return;
+      }
+      el.draft.replaceChildren();
+      renderShape(this.draftShape(), el.draft, { page: this.model.page(g.pageId), images: this.model.images });
+      el.draft.querySelectorAll(".hit").forEach((n) => n.remove());
+      g.draftPath = el.draft.querySelector("path");
+      return;
+    }
     el.draft.replaceChildren();
     const sh = this.draftShape();
     if (!sh) return;

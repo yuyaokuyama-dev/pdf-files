@@ -39,9 +39,9 @@ export class DocModel {
     if (!this.layers.some((l) => l.id === this.curLayer)) this.curLayer = BASE_LAYER_ID;
   }
   /** 変更を確定する(直前の状態を履歴に積む)。before は変更前のスナップショット */
-  commit(before) {
-    const after = this.snapshot();
-    if (before === after) return false;
+  commit(before, { changed = false } = {}) {
+    // changed: 必ず変わる操作(図形の追加など)。変更後の全体を文字列にして比べる手間を省く(書き込みが多いと重い)
+    if (!changed && before === this.snapshot()) return false;
     this.undoStack.push(before);
     if (this.undoStack.length > HISTORY_MAX) this.undoStack.shift();
     this.redoStack = [];
@@ -187,7 +187,9 @@ export class DocModel {
     if (!p) return null;
     shape.id = shape.id || "h" + uid();
     if (!shape.layer) stampNewShape(shape, this.curLayer);
-    this.mutate(() => p.shapes.push(shape));
+    const before = this.snapshot();
+    p.shapes.push(shape);
+    this.commit(before, { changed: true });
     return shape;
   }
   removeShape(pageId, shapeId) {

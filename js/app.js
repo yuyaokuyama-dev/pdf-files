@@ -70,7 +70,18 @@ const getPdfPage = async (page) => {
  * 起動・認証
  * ======================================================= */
 async function boot() {
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch((e) => console.warn("SW", e));
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("sw.js").catch((e) => console.warn("SW", e));
+    // 新しい版が届いても、開いている画面は古い版のまま動く(次に開くまで直らないように見える)。届いたら再読み込みを促す
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController || !$("#toolHint")) return;
+      showHint("新しいバージョンが届きました。再読み込みすると反映されます", 0, [
+        { label: "再読み込み", primary: true, onClick: async () => { try { await saveProjectNow(); } catch {} location.reload(); } },
+        { label: "あとで", onClick: () => showHint("") },
+      ]);
+    });
+  }
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
     S.deferredInstall = e;
@@ -471,7 +482,10 @@ function buildTools() {
 }
 /** 設定パネルを画面下に出す狭い画面(iPhoneなど・css/app.css の max-width: 800px)か。横向きのiPhoneも含める */
 function compactProps() {
-  return matchMedia("(max-width: 800px)").matches || (matchMedia("(pointer: coarse)").matches && Math.min(innerWidth, innerHeight) < 600);
+  if (matchMedia("(max-width: 800px)").matches) return true;
+  // iPhoneは「デスクトップ用Webサイトを表示」や横向きで画面幅が800pxを超えることがあるため、端末の画面の大きさでも判定する
+  const coarse = matchMedia("(pointer: coarse)").matches;
+  return /iPhone|iPod/.test(navigator.userAgent) || (coarse && Math.min(screen.width, screen.height, innerWidth, innerHeight) < 600);
 }
 /** いま選んでいるツールを光らせる(作成直後の調整中は、戻り先のツールを光らせたままにする) */
 function highlightTools() {
@@ -688,6 +702,7 @@ async function refreshUnsavedNote() {
 /* =========================================================
  * ドキュメントの切り替え・保存(端末内の自動保存)
  * ======================================================= */
+let thumbTimer = 0;
 function setDoc(model, { fit = true } = {}) {
   if (saveTimer && S.model && S.model !== model) saveProjectNow(); // 切り替える前のファイルの未保存の変更を保存
   S.model = model;
@@ -699,7 +714,9 @@ function setDoc(model, { fit = true } = {}) {
     model.meta.unsaved = true; // 元のファイルにまだ保存していない(端末内には自動保存される)
     updateUndoRedo();
     scheduleSave();
-    S.thumbs.refresh();
+    // ページ一覧の縮小画は、ペンで続けて書いている間は毎画描き直さず、手が止まってからまとめて更新する
+    clearTimeout(thumbTimer);
+    thumbTimer = setTimeout(() => S.model === model && S.thumbs.refresh(), 250);
   });
   S.editor.setModel(model);
   S.props.bindModel();

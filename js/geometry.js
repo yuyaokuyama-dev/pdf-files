@@ -394,6 +394,33 @@ export function smoothPath(pts) {
   return d;
 }
 
+/**
+ * smoothPath を、点が末尾に足されていく間(ペンで書いている最中)に少しずつ作る。
+ * 返す関数に同じ配列(点を足したもの)を渡すと smoothPath(pts) と同じ文字列を返すが、作るのは増えた分だけ
+ */
+export function smoothPathBuilder() {
+  let first = null;
+  let body = "";
+  let n = 0; // 次に作る Q の番号(pts[n] を制御点に、pts[n] と pts[n+1] の中点まで)
+  return (pts) => {
+    if (pts.length < 3) {
+      first = null;
+      return smoothPath(pts);
+    }
+    if (pts[0] !== first || n > pts.length - 1) {
+      first = pts[0];
+      body = `M${f(pts[0][0])} ${f(pts[0][1])}`;
+      n = 1;
+    }
+    for (; n < pts.length - 1; n++) {
+      const m = mid(pts[n], pts[n + 1]);
+      body += ` Q${f(pts[n][0])} ${f(pts[n][1])} ${f(m[0])} ${f(m[1])}`;
+    }
+    const last = pts[pts.length - 1];
+    return `${body} L${f(last[0])} ${f(last[1])}`;
+  };
+}
+
 /** 手書き署名など: 点が少ない・短い線でも見えるよう、点列を簡略化(Douglas-Peucker) */
 export function simplify(pts, eps = 0.4) {
   if (pts.length < 3) return pts.slice();

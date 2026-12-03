@@ -3,8 +3,7 @@ import assert from "node:assert/strict";
 import {
   cloudPath, makeScale, measure, formatLength, dimensionGeometry, rectPoints, signedArea,
   smoothPath, createPenFilter, simplify, pointInPolygon, distToSegment, arrowHead, ellipsePath, arrowSizeOf,
-  arcGeometry, arcPath, arcBounds, arcAngleOf, clampSweep, rotateAbout,
-} from "../js/geometry.js";
+  arcGeometry, arcPath, arcBounds, arcAngleOf, clampSweep, rotateAbout, smoothPathBuilder } from "../js/geometry.js";
 
 test("rectPoints は時計回り(画面)で面積が正", () => {
   const pts = rectPoints([0, 0], [100, 50]);
@@ -358,4 +357,16 @@ test("寸法の黒丸: 寸法が狭くても設定どおりの大きさ", async 
     const g = dimensionGeometry([0, 100], [L, 100], 24, 12, { endStyle: "dot", endSize: 6 });
     assert.deepEqual(g.ends.map((e) => e.r), [3, 3], `長さ${L}でも半径は3`);
   }
+});
+
+test("smoothPathBuilder: 点を足しながら作っても smoothPath と同じ文字列になる", () => {
+  const build = smoothPathBuilder();
+  const pts = [];
+  for (let i = 0; i < 60; i++) {
+    pts.push([10 + Math.cos(i / 5) * i, 20 + Math.sin(i / 5) * i * 0.7]);
+    assert.equal(build(pts), smoothPath(pts));
+  }
+  // 別の線(先頭が別の点)に切り替えても正しい
+  const other = [[1, 1], [2, 3], [4, 2], [5, 5]];
+  assert.equal(build(other), smoothPath(other));
 });
