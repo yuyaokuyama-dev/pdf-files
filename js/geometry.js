@@ -404,7 +404,11 @@ export function pointInPolygon(p, pts) {
 
 /* ---------- ペンの平滑化 ---------- */
 
-/** 入力点の指数移動平均 + 近接点の間引き。リアルタイム描画向け */
+/**
+ * 入力点の指数移動平均 + 近接点の間引き。リアルタイム描画向け。
+ * 間引きは「平滑化する前の」動きの大きさで決める。平滑化後の動き(元の動きの 1-smoothing 倍)で決めると、
+ * 小さく書いたときに点がまばらになり、しかも点が指の手前で止まるので、小さな字ほど角が丸まり縮んで崩れる
+ */
 export function createPenFilter({ smoothing = 0.55, minDist = 0.6 } = {}) {
   let last = null;
   return {
@@ -413,9 +417,9 @@ export function createPenFilter({ smoothing = 0.55, minDist = 0.6 } = {}) {
         last = [p[0], p[1]];
         return [last[0], last[1]];
       }
+      if (Math.hypot(p[0] - last[0], p[1] - last[1]) < minDist) return null;
       const x = last[0] + (p[0] - last[0]) * (1 - smoothing);
       const y = last[1] + (p[1] - last[1]) * (1 - smoothing);
-      if (Math.hypot(x - last[0], y - last[1]) < minDist) return null;
       last = [x, y];
       return [x, y];
     },

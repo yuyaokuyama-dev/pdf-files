@@ -82,6 +82,28 @@ test("ペンフィルタ: 微小な動きは捨て、動きには追従する", 
   assert.ok(p[0] > 0 && p[0] < 10);
 });
 
+test("ペンフィルタ: 小さく書いても形が縮まず、離した位置の近くまで届く", () => {
+  // 半径3ptの円を細かい入力(0.3ptおき)で書く。間引きの間隔は縮小表示のとき(約1.3pt)
+  const minDist = 1.3;
+  const f = createPenFilter({ smoothing: 0, minDist });
+  const r = 3, N = 63, pts = [];
+  for (let i = 0; i <= N; i++) {
+    const t = (i / N) * Math.PI * 2;
+    const q = f.add([r * Math.cos(t), r * Math.sin(t)]);
+    if (q) pts.push(q);
+  }
+  for (const p of pts) assert.ok(Math.abs(Math.hypot(p[0], p[1]) - r) < 1e-9);
+  const last = pts[pts.length - 1];
+  assert.ok(Math.hypot(last[0] - r, last[1]) < minDist);
+  assert.ok(pts.length >= 10);
+});
+
+test("ペンフィルタ: 間引きは平滑化する前の動きの大きさで決める", () => {
+  const f = createPenFilter({ smoothing: 0.5, minDist: 1 });
+  f.add([0, 0]);
+  assert.ok(f.add([1.2, 0])); // 平滑化後は0.6だが、動きは1.2なので点にする
+});
+
 test("Douglas-Peucker: 直線上の点は削られる", () => {
   const pts = [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]];
   assert.equal(simplify(pts).length, 2);
