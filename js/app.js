@@ -27,6 +27,7 @@ import { icon } from "./icons.js";
 import { SHORTCUT_GROUPS, SHORTCUT_LABEL, DEFAULT_SHORTCUTS, MAX_CODE_LEN, normalizeCode, resolveShortcuts, diffFromDefault, checkShortcuts } from "./shortcuts.js";
 import { TabBar, createWindowSync, sideBySideFeatures } from "./tabs.js";
 import { canPickHandle, contentKey, pickPdfWithHandle, isSameFile, ensureWritable, writeToHandle } from "./filekey.js";
+import { PEN_LATENCY_DEFAULTS, normalizePenLatency, penLatencySupport } from "./penlatency.js";
 import { $, esc, toast, busy, dialog, confirmDialog, alertDialog, promptDialog, showMenu, showBanner, hideBanner, fmtBytes, fmtDate } from "./ui.js";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdf.worker.min.mjs", import.meta.url).href;
@@ -46,6 +47,7 @@ const S = { user: null, store: null, model: null, editor: null, thumbs: null, pr
 window.__apdf = S; // 動作確認用
 S.exportPdf = exportPdf;
 S.G = G;
+S.openSettings = () => openSettings(); // 動作確認用
 
 /* =========================================================
  * PDF 読み込み
@@ -259,6 +261,7 @@ async function enterApp(user) {
   if (!S.editor) initUI();
   if (!S.model) setDoc(new DocModel()); // 前回の続きを開くまでの間も操作できるように
   S.editor.setPalm(S.settings.palm);
+  S.editor.setPenLatency(S.settings.penLat);
   S.editor.sticky = S.settings.sticky !== false;
   if (S.settings.snap) S.editor.aid.setConfig(S.settings.snap);
   applyShortcuts();
@@ -2956,6 +2959,33 @@ function wireKeysBox(d) {
   };
 }
 
+/* ペンの描き心地(低遅延化)の切り替え。どれが効いたか比べられるよう、1つずつ入り切りできる */
+const PEN_LAT_ITEMS = [
+  ["predict", "予測描画", "Apple Pencil の先読み点で線の先端を少し先まで描く(離すと実際の点で確定)", "predict"],
+  ["canvas", "高速描画層", "書いている途中の線を canvas に増えた分だけ描き足す", "desync"],
+  ["sync", "即時描画", "入力が来たその場で描く(画面更新を待たない)", null],
+  ["raw", "高頻度入力", "pointerrawupdate で点を受け取る", "raw"],
+  ["hud", "計測を表示", "1画ごとに入力頻度・予測点・描画時間を画面下に出す(比較用)", null],
+];
+function penLatencyFieldHtml() {
+  const cur = normalizePenLatency(S.settings.penLat);
+  const sup = penLatencySupport(window);
+  const badge = (k) => {
+    if (!k) return "";
+    if (k === "desync") return sup.desync ? ` <span class="pl-sup ok">低遅延モード対応</span>` : ` <span class="pl-sup">低遅延モードは非対応(通常のcanvasで描画)</span>`;
+    return sup[k] ? ` <span class="pl-sup ok">この端末は対応</span>` : ` <span class="pl-sup">この端末は非対応(切っても同じ)</span>`;
+  };
+  const rows = PEN_LAT_ITEMS.map(([k, label, note, s]) => `<label class="check" style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" data-penlat="${k}"${cur[k] ? " checked" : ""}> <span><b>${label}</b>${badge(s)}<br><span class="note">${note}</span></span></label>`).join("");
+  return `<details class="field" id="stPenLat"><summary><b style="color:var(--ink)">ペンの描き心地(iPad・Apple Pencil向け)</b></summary>
+    <p class="note">書くときの遅れを減らす工夫です。1つずつ切り替えて、どれが効くか比べられます。</p>${rows}
+    <button type="button" class="btn" id="stPenLatReset">すべて既定に戻す</button></details>`;
+}
+function readPenLatency(d) {
+  const o = {};
+  d.querySelectorAll("[data-penlat]").forEach((c) => (o[c.dataset.penlat] = c.checked));
+  return normalizePenLatency(o);
+}
+
 async function openSettings() {
   const cfg = G.getConfig();
   const origin = location.origin;
@@ -2986,6 +3016,7 @@ async function openSettings() {
         <select id="stUi"><option value="auto">自動(iPadなどは大きめ)</option><option value="normal">標準</option><option value="large">大</option><option value="xlarge">特大</option></select></div>
       ${keysFieldHtml()}
       <label class="check" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="stPalm"${S.settings.palm ? " checked" : ""}> ペン入力モード(描画はペン/マウスのみ、指はスクロール専用)</label>
+      ${penLatencyFieldHtml()}
       <label class="check" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="stNotify"${S.settings.notify ? " checked" : ""}> オンライン復帰時に通知で知らせる</label>
       <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn" id="stPw">パスワードを変更</button>
@@ -3016,6 +3047,8 @@ async function openSettings() {
         applyShortcuts();
       }
       S.editor.setPalm(S.settings.palm);
+      S.settings.penLat = readPenLatency(d);
+      S.editor.setPenLatency(S.settings.penLat);
       await S.store.setSetting("settings", S.settings);
       if (G.isConfigured() && navigator.onLine) G.preload();
       toast("設定を保存しました");
@@ -3023,6 +3056,7 @@ async function openSettings() {
     } }],
     onOpen: (d) => {
       wireKeysBox(d);
+      d.querySelector("#stPenLatReset").onclick = () => d.querySelectorAll("[data-penlat]").forEach((c) => (c.checked = PEN_LATENCY_DEFAULTS[c.dataset.penlat]));
       d.querySelector("#stUpd").onclick = async () => {
         const msg = d.querySelector("#stUpdMsg");
         msg.textContent = "確認しています…";

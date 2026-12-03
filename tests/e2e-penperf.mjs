@@ -10,6 +10,9 @@ await page.goto(env.base);
 await register(page, "penperf01");
 await openPdf(page, "tests/fixtures/sample.pdf");
 await page.tap('.tool[data-tool="pen"]');
+
+// この試験は SVG の下書き(従来の描き方)を確かめる。canvas の下書きと予測描画は e2e-penlatency.mjs で確かめる
+await page.evaluate(() => window.__apdf.editor.setPenLatency({ canvas: false, predict: false }));
 const cdp = await env.ctx.newCDPSession(page);
 const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
 const box = await page.evaluate(() => { const r = document.querySelector(".page svg.overlay").getBoundingClientRect(); return [r.left, r.top]; });
