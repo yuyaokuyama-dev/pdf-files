@@ -392,3 +392,41 @@ test("smoothPathBuilder: 点を足しながら作っても smoothPath と同じ�
   const other = [[1, 1], [2, 3], [4, 2], [5, 5]];
   assert.equal(build(other), smoothPath(other));
 });
+
+test("水平・垂直の寸法: ナナメの2点でも、軸方向の長さを測り、寸法線は軸に平行", async () => {
+  const { dimensionGeometry, dimFrame, dimLength, nearestAxis } = await import("../js/geometry.js");
+  const p0 = [100, 100];
+  const p1 = [400, 180];
+  assert.equal(nearestAxis(p0, p1), 0, "横に長いドラッグは水平");
+  assert.equal(nearestAxis([0, 0], [30, 200]), 90, "縦に長いドラッグは垂直");
+  assert.equal(dimLength({ pts: [p0, p1], dimAngle: 0 }), 300);
+  assert.equal(dimLength({ pts: [p0, p1], dimAngle: 90 }), 80);
+  assert.ok(Math.abs(dimLength({ pts: [p0, p1] }) - Math.hypot(300, 80)) < 1e-9, "自由角度は2点間の長さ");
+  // 水平: 寸法線は y 一定。off は2点の中間から(遠いほうの点の 24pt 外 = 40+24)
+  const g = dimensionGeometry(p0, p1, 64, 12, { angle: 0, endStyle: "dot" });
+  assert.equal(g.line[0][1], g.line[1][1], "寸法線は水平");
+  assert.equal(g.line[0][1], 140 + 64);
+  assert.deepEqual([g.line[0][0], g.line[1][0]], [100, 400], "寸法線の端は各点の真下");
+  assert.equal(g.ext0[0][0], 100, "補助線は縦");
+  assert.equal(g.ext1[1][0], 400);
+  assert.equal(g.length, 300);
+  assert.equal(g.textAngle, 0);
+  // 垂直: 寸法線は x 一定、文字は縦(下から上)
+  const gv = dimensionGeometry([100, 100], [130, 300], 40, 12, { angle: 90 });
+  assert.equal(gv.line[0][0], gv.line[1][0], "寸法線は垂直");
+  assert.equal(gv.length, 200);
+  assert.equal(gv.textAngle, -90);
+  // 右から左へ引いても長さは正
+  assert.equal(dimFrame([400, 0], [100, 50], 0).L, 300);
+});
+
+test("自由角度(dimAngle なし)の寸法は従来と同じ形", async () => {
+  const { dimensionGeometry, dimOpts } = await import("../js/geometry.js");
+  const sh = { type: "dim", pts: [[0, 0], [300, 400]], off: 24, size: 12, text: "500" };
+  const g = dimensionGeometry(sh.pts[0], sh.pts[1], 24, 12, dimOpts(sh));
+  assert.equal(g.length, 500);
+  // 寸法線は2点を結ぶ線に平行で、法線方向へ 24
+  const d = [g.line[1][0] - g.line[0][0], g.line[1][1] - g.line[0][1]];
+  assert.ok(Math.abs(d[0] * 400 - d[1] * 300) < 1e-9);
+  assert.ok(Math.abs(g.line[0][0] - -24 * 0.8) < 1e-9 && Math.abs(g.line[0][1] - 24 * 0.6) < 1e-9);
+});

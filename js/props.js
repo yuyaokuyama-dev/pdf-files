@@ -150,6 +150,8 @@ export class Props {
         return sh?.ltip ?? "none";
       case "ul":
         return !!sh?.ul;
+      case "dimFree":
+        return sh ? sh.dimAngle == null : ed.dimFree;
       case "angR":
         return sh ? sh.r ?? defaultAngleRadius(...sh.pts) : 0;
       case "ltext":
@@ -230,6 +232,9 @@ export class Props {
             if (value) sh.ul = true;
             else delete sh.ul;
             break;
+          case "dimFree":
+            ed.setDimFreeOf(sh, !!value, ctx.page);
+            break;
           case "dltip":
             if (value === "none") delete sh.ltip;
             else sh.ltip = value;
@@ -285,6 +290,10 @@ export class Props {
           break;
         case "endSize":
           ed.dimEnd.size = value;
+          break;
+        case "dimFree":
+          ed.dimFree = !!value;
+          ed.saveDefaults();
           break;
         case "headSize":
           ed.arrowSize = value;
@@ -422,6 +431,13 @@ export class Props {
       this.apply(ctx, "fillStyle", v, true);
       this.ed.commitLive();
       this.carryOver(ctx);
+      this.refresh();
+      return;
+    }
+    if (key === "dimFree") {
+      if (isInput) return; // チェックボックスは change で1回だけ処理
+      this.apply(ctx, "dimFree", v, true);
+      this.ed.commitLive();
       this.refresh();
       return;
     }
@@ -773,6 +789,9 @@ export class Props {
         parts.push(`<label class="field">回転(度)<div class="row"><input type="range" data-k="angle" min="0" max="359" step="1" value="${ang}"><input type="number" data-k="angle" min="0" max="359" step="1" value="${ang}" style="width:70px;height:34px"></div></label>`);
         parts.push(`<div class="actions"><button class="btn" data-act="edit-text">文字を編集</button><button class="btn" data-act="rot90">90°回す</button></div>`);
       }
+    }
+    if (t === "dim" && (ctx.sel ? !(ctx.shape.one || ctx.shape.noExt || ctx.shape.calib) : this.ed.tool === "dim")) {
+      parts.push(`<label class="field check" style="display:flex"><input type="checkbox" data-k="dimFree"${g("dimFree") ? " checked" : ""}> 自由角度(オンでナナメの寸法も取れる。オフは水平・垂直)</label>`);
     }
     if (t === "dim" || t === "dimang" || t === "measure") {
       parts.push(num("size", "文字サイズ", 1, 48, 0.5));

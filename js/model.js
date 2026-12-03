@@ -173,6 +173,7 @@ export class DocModel {
           sh.pts = sh.pts.map(rot);
           if (sh.type === "text") sh.angle = ((sh.angle || 0) + 90) % 360;
           if (sh.textOff) sh.textOff = [-sh.textOff[1], sh.textOff[0]]; // 寸法値の移動量(ベクトル)も回す
+          if (sh.type === "dim" && sh.dimAngle != null) sh.dimAngle = (sh.dimAngle + 90) % 180; // 水平の寸法は垂直に(逆も)
         }
         p.w = H;
         p.h = W;
