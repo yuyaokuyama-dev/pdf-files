@@ -18,6 +18,11 @@ const NS = "http://www.w3.org/2000/svg";
  * ペンで点を足す最小の間隔(ページ座標pt)。画面上でおよそ0.8px未満の動きは点にしない。
  * 縮小表示(iPhoneの全体表示など)では画面1pxが1pt以上になるため、ptで固定すると1画の点が必要以上に増えて重くなる
  */
+/**
+ * ペンの入力点の平滑化(0 = しない)。線は点の中点を通る二次ベジェで描くので、それだけで十分なめらかになる。
+ * 平滑化すると描く点が指より遅れて内側を通るため、狭い範囲に小さく書くと形が崩れ、指を離した位置まで線が届かない
+ */
+export const PEN_SMOOTHING = 0;
 export function penMinDist(zoom) {
   return Math.max(0.6, 0.8 / (zoom || 1));
 }
@@ -601,7 +606,7 @@ export class Editor {
       start = this.clampToPage(r.p, pageId);
       mark = r.mark;
     }
-    this.g = { kind: "create", tool, pageId, p0: start, pts: [start], id: e.pointerId, filter: createPenFilter({ minDist: penMinDist(this.zoom) }), snapPts, mark };
+    this.g = { kind: "create", tool, pageId, p0: start, pts: [start], id: e.pointerId, filter: createPenFilter({ smoothing: PEN_SMOOTHING, minDist: penMinDist(this.zoom) }), snapPts, mark };
     if (tool === "pen") this.g.filter.add(start);
     el.svg.setPointerCapture?.(e.pointerId);
     const move = (ev) => this.createMove(ev);

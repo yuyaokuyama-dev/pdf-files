@@ -81,6 +81,24 @@ const gap = await page.evaluate(() => {
 });
 check("点と点の間は画面上の距離で決まる最小間隔以上", gap.min >= gap.need - 1e-6, JSON.stringify(gap));
 
+// 小さく書く: 半径4px(画面上)の円が、ほぼ同じ大きさで確定する(平滑化で内側に縮まない)
+{
+  const cx = box[0] + 240, cy = box[1] + 120, R = 4;
+  await touch("touchStart", cx + R, cy);
+  for (let i = 1; i <= 48; i++) { const t = (i / 48) * Math.PI * 2; await touch("touchMove", cx + R * Math.cos(t), cy + R * Math.sin(t)); }
+  await touch("touchEnd");
+  await frame();
+  const sm = await page.evaluate(() => {
+    const S = window.__apdf;
+    const shapes = S.model.pages[0].shapes;
+    const pts = shapes[shapes.length - 1].pts;
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    const k = document.querySelector(".page svg.overlay").getBoundingClientRect().width / S.model.pages[0].w;
+    return { w: (Math.max(...xs) - Math.min(...xs)) * k, h: (Math.max(...ys) - Math.min(...ys)) * k, n: pts.length, zoom: S.editor.zoom, k, cnt: shapes.length };
+  });
+  check("小さく書いた円が縮まない(半径4px)", Math.abs(sm.w - 2 * R) < 0.6 && Math.abs(sm.h - 2 * R) < 0.6, JSON.stringify(sm));
+}
+
 // 拡大表示: 下書き層はページ全体ではなく、画面に見えている範囲の大きさだけにする(400%で数千万画素の層を毎フレーム描かない)
 await page.evaluate(() => {
   const ed = window.__apdf.editor;
