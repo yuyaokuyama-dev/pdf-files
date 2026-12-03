@@ -11,6 +11,7 @@ import { normRect, pickByRect, pickByLasso, shapePolyline } from "./select.js";
 import { isLayerLocked, isLayerVisible, BL_KEYS, stampNewShape, visibleShapes } from "./layers.js";
 import { DrawAid, DYN_TOOLS } from "./drawaid.js";
 import { LEADER_DEFAULT } from "./leader.js";
+import { CanvasPenDraft, PEN_LATENCY_DEFAULTS, normalizePenLatency, createPenStats, summarizePenStats } from "./penlatency.js";
 import { moveM, rotateM, scaleM, mirrorM, applyM, transformShape, rectArray, polarArray, offsetShape, trimPolyline, trimRing, trimArc, extendPolyline, filletLines, chamferLines, stretchShape, roundCorners, splitPolyline, joinChains, explodeShape } from "./modify.js";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -110,6 +111,8 @@ export class Editor {
     this.sigs = new Map();
     this.lastTap = { t: 0, x: 0, y: 0 };
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.penLat = { ...PEN_LATENCY_DEFAULTS }; // ペンの低遅延化(設定で切り替え。penlatency.js)
+    this.lastPenStats = null;
 
     this.io = new IntersectionObserver((entries) => {
       for (const e of entries) {
@@ -474,6 +477,12 @@ export class Editor {
     const cls = t === "select" ? "t-select" : t === "hand" ? "t-hand" : isSelectTool(t) ? "t-draw t-marq" : this.palm ? "t-palm" : t === "eraser" ? "t-erase" : "t-draw";
     el.svg.setAttribute("class", `overlay ${cls}`);
   }
+  /** ペンの低遅延化の設定(予測描画・canvas層・即時描画・pointerrawupdate・計測表示) */
+  setPenLatency(o) {
+    this.penLat = normalizePenLatency(o);
+    if (!this.penLat.hud) document.querySelector(".pen-hud")?.remove();
+  }
+
   setPalm(on) {
     // iPhoneにはApple Pencilが無いので、指で描けなくなるペン入力モードは適用しない
     this.palm = !!on && !/iPhone|iPod/.test(navigator.userAgent);
@@ -607,27 +616,34 @@ export class Editor {
       mark = r.mark;
     }
     this.g = { kind: "create", tool, pageId, p0: start, pts: [start], id: e.pointerId, filter: createPenFilter({ smoothing: PEN_SMOOTHING, minDist: penMinDist(this.zoom) }), snapPts, mark };
-    if (tool === "pen") this.g.filter.add(start);
+    if (tool === "pen") {
+      this.g.filter.add(start);
+      this.g.pred = [];
+      this.g.lat = { ...this.penLat };
+      // pointerrawupdate: 画面更新を待たずに届く入力。点はこちらで受け取り、pointermove からは先読み点だけを使う
+      this.g.raw = this.g.lat.raw && "onpointerrawupdate" in window;
+      if (this.g.lat.hud) this.g.stats = createPenStats();
+    }
     el.svg.setPointerCapture?.(e.pointerId);
     const move = (ev) => this.createMove(ev);
-    const up = (ev) => {
+    const raw = (ev) => this.createMove(ev, "raw");
+    const off = () => {
       el.svg.removeEventListener("pointermove", move);
+      el.svg.removeEventListener("pointerrawupdate", raw);
       el.svg.removeEventListener("pointerup", up);
       el.svg.removeEventListener("pointercancel", cancel);
+    };
+    const up = (ev) => {
+      off();
       this.createEnd(ev);
     };
     const cancel = () => {
-      el.svg.removeEventListener("pointermove", move);
-      el.svg.removeEventListener("pointerup", up);
-      el.svg.removeEventListener("pointercancel", cancel);
+      off();
       this.cancelGesture();
     };
-    this.g.cleanup = () => {
-      el.svg.removeEventListener("pointermove", move);
-      el.svg.removeEventListener("pointerup", up);
-      el.svg.removeEventListener("pointercancel", cancel);
-    };
+    this.g.cleanup = off;
     el.svg.addEventListener("pointermove", move);
+    if (this.g.raw) el.svg.addEventListener("pointerrawupdate", raw);
     el.svg.addEventListener("pointerup", up);
     el.svg.addEventListener("pointercancel", cancel);
     this.drawDraft();
@@ -829,6 +845,8 @@ export class Editor {
       }
     }
     this.g = null;
+    if (g.ctmWatch) this.viewer.removeEventListener("scroll", g.ctmWatch);
+    g.canvasDraft?.remove?.();
     this.clearDraft();
   }
 
@@ -871,18 +889,37 @@ export class Editor {
   }
 
   /* ---------- 作成ドラッグ ---------- */
-  createMove(ev) {
+  createMove(ev, src = "move") {
     const g = this.g;
     if (!g || ev.pointerId !== g.id) return;
     if (g.tool === "pen") {
       // 画面→ページ座標の変換は1イベントに1回だけ求める(getScreenCTM は描画の確定を待つので、まとめて来た点ごとに呼ぶと重い)
-      const m = this.els.get(g.pageId).svg.getScreenCTM()?.inverse();
+      const m = (g.ctm && g.ctmZoom === this.zoom ? g.ctm : null) || this.penCtm(g);
       if (!m) return;
-      const events = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [ev];
-      for (const ce of events.length ? events : [ev]) {
-        const dp = new DOMPoint(ce.clientX, ce.clientY).matrixTransform(m);
-        const q = g.filter.add(this.clampToPage([dp.x, dp.y], g.pageId));
-        if (q) g.pts.push(q);
+      const toPage = (pe) => {
+        const dp = new DOMPoint(pe.clientX, pe.clientY).matrixTransform(m);
+        return this.clampToPage([dp.x, dp.y], g.pageId);
+      };
+      // 実際の点: pointerrawupdate を使うときはそちらから(pointermove は同じ点の繰り返しなので使わない)
+      if (src === "raw" || !g.raw) {
+        const events = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [ev];
+        const list = events.length ? events : [ev];
+        for (const ce of list) {
+          const q = g.filter.add(toPage(ce));
+          if (q) g.pts.push(q);
+        }
+        if (g.stats) { g.stats.events++; g.stats.pts += list.length; }
+      }
+      // 先読み点(Apple Pencil などの予測)。下書きの先端にだけ使い、確定する点列には入れない
+      if (g.lat.predict && src === "move") {
+        const pr = ev.getPredictedEvents ? ev.getPredictedEvents() : [];
+        g.pred = pr.map(toPage);
+        if (g.stats) { g.stats.predEvents++; g.stats.pred += pr.length; }
+      } else if (!g.lat.predict) g.pred = [];
+      if (g.lat.sync) {
+        if (g.raf) { cancelAnimationFrame(g.raf); g.raf = 0; }
+        this.drawDraft();
+        return;
       }
     } else {
       let p = this.clampToPage(this.pt(ev, g.pageId), g.pageId);
@@ -946,17 +983,14 @@ export class Editor {
     if (!g) return;
     const el = this.els.get(g.pageId);
     if (g.tool === "pen") {
-      // ペンの下書き: 1本の path の d だけを、増えた点の分だけ書き足して更新する(毎フレーム作り直さない)
-      const d = (g.penPath ||= smoothPathBuilder())(g.pts.length ? g.pts : [g.p0]);
-      if (g.draftPath?.isConnected) {
-        g.draftPath.setAttribute("d", d);
-        return;
+      const t0 = g.stats ? performance.now() : 0;
+      this.drawPenDraft(g, el);
+      if (g.stats) {
+        const dt = performance.now() - t0;
+        g.stats.draws++;
+        g.stats.drawMs += dt;
+        g.stats.maxDrawMs = Math.max(g.stats.maxDrawMs, dt);
       }
-      el.draft.replaceChildren();
-      this.fitDraftView(g.pageId);
-      renderShape(this.draftShape(), el.draft, { page: this.model.page(g.pageId), images: this.model.images });
-      el.draft.querySelectorAll(".hit").forEach((n) => n.remove());
-      g.draftPath = el.draft.querySelector("path");
       return;
     }
     el.draft.replaceChildren();
@@ -968,6 +1002,78 @@ export class Editor {
     this.aid.drawMark(el.draft, g.mark);
     const rt = (g.tool === "ellipse" && this.modes.ellipse === "circle") || g.tool === "polygon" ? "circle" : g.tool;
     if (g.p1) this.aid.readout(el.draft, rt, g.p0, g.p1, this.model.page(g.pageId), g.mark);
+  }
+
+  /** ペンの画面→ページ座標の変換。書いている間は変わらないので1画に1回だけ求める(拡大・スクロールしたら求め直す) */
+  penCtm(g) {
+    const el = this.els.get(g.pageId);
+    const m = el?.svg.getScreenCTM()?.inverse();
+    if (!m) return null;
+    g.ctm = m;
+    g.ctmZoom = this.zoom;
+    if (!g.ctmWatch) {
+      // 書いている途中にスクロールされたら(慣性スクロールの残りなど)、次の点で求め直す
+      g.ctmWatch = () => { g.ctm = null; };
+      this.viewer.addEventListener("scroll", g.ctmWatch, { passive: true, once: true });
+    }
+    return m;
+  }
+
+  /** ペンの下書きを描く。canvas 層(増えた分だけ描き足す)か、SVG の path(d だけ更新)か */
+  drawPenDraft(g, el) {
+    const pts = g.pts.length ? g.pts : [g.p0];
+    const pred = g.pred || [];
+    if (g.lat?.canvas && g.canvasDraft !== false) {
+      if (!g.canvasDraft) g.canvasDraft = this.makeCanvasDraft(g, el) || false;
+      if (g.canvasDraft) {
+        g.canvasDraft.draw(pts, pred);
+        return;
+      }
+    }
+    {
+      // ペンの下書き: 1本の path の d だけを、増えた点の分だけ書き足して更新する(毎フレーム作り直さない)
+      let d = (g.penPath ||= smoothPathBuilder())(pts);
+      for (const q of pred) d += ` L${q[0].toFixed(2)} ${q[1].toFixed(2)}`;
+      if (g.draftPath?.isConnected) {
+        g.draftPath.setAttribute("d", d);
+        return;
+      }
+      el.draft.replaceChildren();
+      this.fitDraftView(g.pageId);
+      renderShape(this.draftShape(), el.draft, { page: this.model.page(g.pageId), images: this.model.images });
+      el.draft.querySelectorAll(".hit").forEach((n) => n.remove());
+      g.draftPath = el.draft.querySelector("path");
+      if (pred.length) g.draftPath?.setAttribute("d", d);
+    }
+  }
+
+  /** canvas の下書き層を作る(破線のペンなど canvas で同じに描けないときは null → SVG で描く) */
+  makeCanvasDraft(g, el) {
+    const page = this.model.page(g.pageId);
+    const st = this.style;
+    if (!page || st.dash) return null;
+    const v = this.visibleRegion(g.pageId, 0.05) || { x: 0, y: 0, x1: page.w, y1: page.h };
+    try {
+      return new CanvasPenDraft(el.wrap, page, v, this.zoom, { color: st.color, width: st.width ?? 2, opacity: st.opacity }, window.devicePixelRatio || 1);
+    } catch {
+      return null;
+    }
+  }
+
+  /** 1画の計測を画面の隅に出す(設定の「計測を表示」) */
+  showPenHud(g) {
+    const s = summarizePenStats(g.stats);
+    const lat = g.lat;
+    const mode = [lat.canvas ? (g.canvasDraft ? (g.canvasDraft.desync ? "canvas(低遅延)" : "canvas") : "SVG(canvas不可)") : "SVG",
+      lat.predict ? "予測" : null, lat.sync ? "即時" : "rAF", g.raw ? "raw" : null].filter(Boolean).join("+");
+    this.lastPenStats = { ...s, mode, points: g.pts.length };
+    let hud = document.querySelector(".pen-hud");
+    if (!hud) {
+      hud = document.createElement("div");
+      hud.className = "pen-hud";
+      document.body.append(hud);
+    }
+    hud.textContent = `${mode} | 入力 ${s.rate}回/秒 ×${s.ptsPerEvent}点 | 予測 ${s.predPerEvent}点 | 描画 平均${s.drawMs}ms 最大${s.maxDrawMs}ms | ${g.pts.length}点`;
   }
 
   /** 円: 中心 c と、円周上の点 p から、外接の対角2点 */
@@ -995,6 +1101,11 @@ export class Editor {
     g.cleanup?.();
     if (g.raf) cancelAnimationFrame(g.raf);
     this.g = null;
+    if (g.ctmWatch) this.viewer.removeEventListener("scroll", g.ctmWatch);
+    if (g.stats) {
+      g.stats.t1 = performance.now();
+      this.showPenHud(g);
+    }
     const { tool, pageId } = g;
     const el = this.els.get(pageId);
     el.draft.replaceChildren();
@@ -1009,6 +1120,8 @@ export class Editor {
       let pts = g.pts;
       if (pts.length === 1) pts = [pts[0], [pts[0][0] + 0.01, pts[0][1]]];
       this.model.addShape(pageId, { type: "pen", pts, style: { ...this.style } });
+      // canvas の下書きは、確定した線(SVG)が描かれてから外す(同じフレームで入れ替わるのでちらつかない)
+      g.canvasDraft?.remove();
       return;
     }
     if (tool === "sign") {

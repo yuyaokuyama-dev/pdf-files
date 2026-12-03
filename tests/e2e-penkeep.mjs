@@ -9,6 +9,9 @@ await openPdf(page, "tests/fixtures/sample.pdf");
 await setZoom1(page);
 await tool(page, "pen");
 
+// この試験は SVG の下書き(従来の描き方)を確かめる。canvas の下書きと予測描画は e2e-penlatency.mjs で確かめる
+await page.evaluate(() => window.__apdf.editor.setPenLatency({ canvas: false, predict: false }));
+
 /** 手書きの小さな文字のような線(ぐるっと回る「の」の字)を書き、離す直前の下書きの path と確定後の path を返す */
 async function writeGlyph(cx, cy, r) {
   const pts = [];

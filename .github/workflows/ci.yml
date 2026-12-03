@@ -33,6 +33,7 @@ jobs:
           node tests/e2e-draw3.mjs
           node tests/e2e-penkeep.mjs
           node tests/e2e-penperf.mjs
+          node tests/e2e-penlatency.mjs
           node tests/e2e-modify.mjs
           node tests/e2e-modify2.mjs
           node tests/e2e-linewidth.mjs
