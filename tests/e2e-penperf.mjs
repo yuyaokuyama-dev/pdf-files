@@ -81,6 +81,45 @@ const gap = await page.evaluate(() => {
 });
 check("点と点の間は画面上の距離で決まる最小間隔以上", gap.min >= gap.need - 1e-6, JSON.stringify(gap));
 
+// 拡大表示: 下書き層はページ全体ではなく、画面に見えている範囲の大きさだけにする(400%で数千万画素の層を毎フレーム描かない)
+await page.evaluate(() => {
+  const ed = window.__apdf.editor;
+  ed.setZoom(4);
+  ed.viewer.scrollLeft = 600;
+  ed.viewer.scrollTop = 700;
+});
+await page.waitForTimeout(400);
+const vb = await page.evaluate(() => { const r = window.__apdf.editor.viewer.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; });
+const zx = vb[0] + vb[2] / 2, zy = vb[1] + vb[3] / 2;
+await touch("touchStart", zx, zy);
+for (let i = 1; i <= 30; i++) await touch("touchMove", zx + i * 3, zy + Math.sin(i / 4) * 30);
+await frame();
+const zd = await page.evaluate(([x, y]) => {
+  const ds = document.querySelector(".page svg.draftsvg");
+  const r = ds.getBoundingClientRect();
+  const v = window.__apdf.editor.viewer.getBoundingClientRect();
+  const wr = ds.parentElement.getBoundingClientRect();
+  const path = ds.querySelector(".shape-pen path[fill='none']");
+  const g = window.__apdf.editor.g;
+  const last = g.pts[g.pts.length - 1];
+  const sp = new DOMPoint(last[0], last[1]).matrixTransform(ds.getScreenCTM());
+  const mp = new DOMPoint(last[0], last[1]).matrixTransform(ds.parentElement.querySelector("svg.overlay:not(.draftsvg)").getScreenCTM());
+  return { draftArea: r.width * r.height, viewArea: v.width * v.height, pageArea: wr.width * wr.height, d: path?.getAttribute("d") || "", screen: [sp.x, sp.y], want: [mp.x, mp.y] };
+}, [zx, zy]);
+check("拡大時の下書き層は見えている範囲ほどの大きさ(ページ全体ではない)", zd.draftArea < zd.viewArea * 1.5 && zd.draftArea < zd.pageArea / 4, JSON.stringify({ draftArea: zd.draftArea, viewArea: zd.viewArea, pageArea: zd.pageArea }));
+check("拡大時の下書きは確定後の線と同じ位置に描かれる", Math.hypot(zd.screen[0] - zd.want[0], zd.screen[1] - zd.want[1]) < 0.5, JSON.stringify({ screen: zd.screen, want: zd.want }));
+await touch("touchEnd");
+await frame();
+const zf = await page.evaluate(() => {
+  const ds = document.querySelector(".page svg.draftsvg");
+  const shapes = window.__apdf.model.pages[0].shapes;
+  const sh = shapes[shapes.length - 1];
+  const p = document.querySelector(`.layer [data-id="${sh.id}"] path[fill="none"]`);
+  return { vb: ds.getAttribute("viewBox"), styleW: ds.style.width, d: p?.getAttribute("d") || "", page: [window.__apdf.model.pages[0].w, window.__apdf.model.pages[0].h] };
+});
+check("書き終えると下書き層はページ全体の大きさに戻る", zf.vb === `0 0 ${zf.page[0]} ${zf.page[1]}` && zf.styleW === "", JSON.stringify(zf));
+check("拡大時も下書きと確定後の線は同じ形(縮まない)", zd.d.length > 0 && zd.d === zf.d, `${zd.d.slice(0, 60)} / ${zf.d.slice(0, 60)}`);
+
 check("コンソールエラーなし", errors.length === 0, errors.join("\n"));
 await env.close();
 const s = summary();

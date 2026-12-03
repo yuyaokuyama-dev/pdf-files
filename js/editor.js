@@ -227,7 +227,7 @@ export class Editor {
     const no = document.createElement("div");
     no.className = "pageno";
     wrap.append(canvas, svg, draftSvg, no);
-    const el = { wrap, canvas, svg, layer, draft, ui, no, renderedScale: 0, task: null, token: 0 };
+    const el = { wrap, canvas, svg, layer, draft, draftSvg, ui, no, renderedScale: 0, task: null, token: 0 };
     this.els.set(page.id, el);
     svg.addEventListener("pointerdown", (e) => this.onPointerDown(e, page.id));
     svg.addEventListener("pointermove", (e) => {
@@ -648,6 +648,7 @@ export class Editor {
   }
   /** 図形を描くツールで、ボタンを押す前にもスナップ点の記号を出す(Ctrl中) */
   snapHover(e, pageId, last = true) {
+    if (this.g) return; // 描いている間は何もしない(getScreenCTM を1イベントに2回求めない)
     if (last) this.hoverLast = { pageId, raw: this.pt(e, pageId), pointerType: e.pointerType };
     if (e.pointerType === "touch" || e.buttons || this.g || this.poly || this.arc3 || this.cmd || this.editing) return;
     if (!SNAP_HOVER_TOOLS.has(this.tool)) return;
@@ -827,7 +828,41 @@ export class Editor {
   }
 
   clearDraft() {
-    for (const el of this.els.values()) el.draft.replaceChildren();
+    for (const el of this.els.values()) {
+      el.draft.replaceChildren();
+      this.resetDraftView(el);
+    }
+  }
+
+  /**
+   * ペンの下書き層を、いま画面に見えている範囲だけの大きさにする。
+   * 下書き層はページ全体の大きさで、拡大するとその面積(倍率×倍率×画素密度)だけ重くなる
+   * (iPhoneで400%なら数千万画素)。書いている間は画面に見える範囲しか描かれないので、そこだけにする。
+   */
+  fitDraftView(pageId) {
+    const el = this.els.get(pageId);
+    const page = this.model.page(pageId);
+    if (!el?.draftSvg || !page) return;
+    const v = this.visibleRegion(pageId, 0.05);
+    if (!v) return this.resetDraftView(el);
+    const w = v.x1 - v.x, h = v.y1 - v.y;
+    if (w >= page.w - 0.5 && h >= page.h - 0.5) return this.resetDraftView(el);
+    const st = el.draftSvg.style;
+    st.inset = "auto";
+    st.left = `${(v.x / page.w) * 100}%`;
+    st.top = `${(v.y / page.h) * 100}%`;
+    st.width = `${(w / page.w) * 100}%`;
+    st.height = `${(h / page.h) * 100}%`;
+    el.draftSvg.setAttribute("viewBox", `${v.x} ${v.y} ${w} ${h}`);
+    el.draftFit = true;
+  }
+  resetDraftView(el) {
+    if (!el?.draftFit) return;
+    const st = el.draftSvg.style;
+    st.inset = st.left = st.top = st.width = st.height = "";
+    const page = this.model.page(el.wrap.dataset.id);
+    if (page) el.draftSvg.setAttribute("viewBox", `0 0 ${page.w} ${page.h}`);
+    el.draftFit = false;
   }
 
   /* ---------- 作成ドラッグ ---------- */
@@ -913,12 +948,14 @@ export class Editor {
         return;
       }
       el.draft.replaceChildren();
+      this.fitDraftView(g.pageId);
       renderShape(this.draftShape(), el.draft, { page: this.model.page(g.pageId), images: this.model.images });
       el.draft.querySelectorAll(".hit").forEach((n) => n.remove());
       g.draftPath = el.draft.querySelector("path");
       return;
     }
     el.draft.replaceChildren();
+    this.resetDraftView(el);
     const sh = this.draftShape();
     if (!sh) return;
     renderShape(sh, el.draft, { page: this.model.page(g.pageId), images: this.model.images });
@@ -956,6 +993,7 @@ export class Editor {
     const { tool, pageId } = g;
     const el = this.els.get(pageId);
     el.draft.replaceChildren();
+    this.resetDraftView(el);
     const page = this.model.page(pageId);
     const p1 = g.p1 || g.p0;
     const small = dist(g.p0, p1) * this.zoom < 4; // クリックかドラッグかは画面上の距離で決める(拡大すれば、狭い寸法も描ける)
