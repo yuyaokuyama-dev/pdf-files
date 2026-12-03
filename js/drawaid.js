@@ -1,5 +1,5 @@
 // 作図の補助: オブジェクトスナップ・極トラッキング(Shift=90°固定)・数値入力(動的入力)
-import { formatLength, dist } from "./geometry.js";
+import { formatLength, dist, dimLength, nearestAxis } from "./geometry.js";
 import { visibleShapes } from "./layers.js";
 import { DEFAULT_SNAP, SNAP_LABELS, collectSnapPoints, nearestSnap, polarSnap, polarOf, pointAt } from "./snap.js";
 
@@ -143,7 +143,10 @@ export class DrawAid {
   readout(layer, tool, p0, p1, page, mark, extra = "") {
     if (!this.cfg.dyn || !p1) return;
     let text = "";
-    if (tool === "line" || tool === "arrow" || tool === "dim" || tool === "measure" || tool === "calib") {
+    if (tool === "dim" && !this.ed.dimFree) {
+      const axis = nearestAxis(p0, p1);
+      text = `${axis ? "垂直" : "水平"} ${this.fmtLen(dimLength({ pts: [p0, p1], dimAngle: axis }), page)}`;
+    } else if (tool === "line" || tool === "arrow" || tool === "dim" || tool === "measure" || tool === "calib") {
       const { len, ang } = polarOf(p0, p1);
       text = `${this.fmtLen(len, page)}  ∠${(((ang % 360) + 360) % 360).toFixed(1).replace(/\.0$/, "")}°`;
     } else if (tool === "rect" || tool === "cloud") {

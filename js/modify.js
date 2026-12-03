@@ -1,6 +1,6 @@
 // 修正コマンド(移動・回転・尺度・鏡像・配列・オフセット)の計算(DOM非依存・node でテスト可能)
 // 座標系: ページ表示座標(pt, 左上原点, y は下向き)。回転角は画面で時計回りが正(度)。
-import { ellipsePolygonPts, rectPoints, rectEdgeSides, rectHiddenEdges } from "./geometry.js";
+import { ellipsePolygonPts, rectPoints, rectEdgeSides, rectHiddenEdges, normDimAngle } from "./geometry.js";
 
 const rad = (d) => (d * Math.PI) / 180;
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -137,6 +137,8 @@ export function transformShape(shape, m, opts = {}) {
       s.pts = shape.pts.map(map);
       s.off = (shape.off ?? 24) * m.k * (m.flip ? -1 : 1);
       if (shape.textOff) s.textOff = shape.textOff.map((v) => v * m.k);
+      // 水平・垂直の寸法は、寸法線の向きも一緒に回す・鏡像にする
+      if (shape.dimAngle != null) s.dimAngle = normDimAngle(m.flip ? 2 * m.axis - shape.dimAngle : shape.dimAngle + (m.rot || 0));
       return s;
     }
     default:

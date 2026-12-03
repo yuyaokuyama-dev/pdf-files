@@ -2,7 +2,7 @@
 import { KeyMatcher, resolveShortcuts } from "./shortcuts.js";
 import { defaultAngleRadius, angleBetween, chainDims, circleDimPts, dimValueText, refreshedDimText } from "./dimx.js";
 import {
-  dist, mid, rectPoints, distToSegment, createPenFilter, measure as measureLen, bbox, dimensionGeometry, dimOpts,
+  dist, mid, rectPoints, distToSegment, createPenFilter, measure as measureLen, bbox, dimensionGeometry, dimOpts, dimFrame, dimLength, nearestAxis,
   arcGeometry, arcAngleOf, arcBounds, clampSweep, ARC_MIN, ARC_MAX, eraseStroke,
   arcThrough, regularPolygonPts, ellipsePolygonPts, formatLength, smoothPathBuilder,
 } from "./geometry.js";
@@ -87,6 +87,7 @@ export class Editor {
     this.leader = { ...LEADER_DEFAULT }; // 引出線つき文字の設定(文字の大きさ・囲み・先端)
     this.arc = { sweep: 180, r1: false, r2: false }; // 円弧の開き角(度)と半径の直線①②
     this.dimEnd = { style: "dot", size: 6 }; // 寸法線の端部(黒丸/矢印)とサイズ
+    this.dimFree = false; // 寸法線: false=水平・垂直(ドラッグの向きに近い軸) / true=自由角度(2点を結ぶ向き)
     this.eraser = { mode: "stroke", size: 24 }; // 消しゴム: stroke=線ごと / partial=なぞった部分だけ(size=円の直径・画面px)
     this.modes = { ellipse: "ellipse", arc: "center", poly: "polygon", n: 6 }; // 丸=楕円/円、円弧=中心/3点、多角形=多角形/ポリライン/正多角形(辺の数n)
     this.loadDefaults();
@@ -924,7 +925,7 @@ export class Editor {
       case "cloud":
         return g.p1 ? { ...base, type: "cloud", pts: rectPoints(g.p0, g.p1), pitch: this.cloudPitch } : null;
       case "dim":
-        return g.p1 ? { ...base, type: "dim", pts: [g.p0, g.p1], off: 24, size: this.dimSize, endStyle: this.dimEnd.style, endSize: this.dimEnd.size, text: "" } : null;
+        return g.p1 ? { ...base, type: "dim", pts: [g.p0, g.p1], ...this.dimPlacement(g.p0, g.p1), size: this.dimSize, endStyle: this.dimEnd.style, endSize: this.dimEnd.size, text: "" } : null;
       case "calib":
         return g.p1 ? { ...base, type: "dim", style: { ...style, color: "#2563eb", dash: true }, pts: [g.p0, g.p1], off: 24, size: this.dimSize, endStyle: this.dimEnd.style, endSize: this.dimEnd.size, text: "?" } : null;
       case "measure":
@@ -963,6 +964,45 @@ export class Editor {
     this.aid.drawMark(el.draft, g.mark);
     const rt = (g.tool === "ellipse" && this.modes.ellipse === "circle") || g.tool === "polygon" ? "circle" : g.tool;
     if (g.p1) this.aid.readout(el.draft, rt, g.p0, g.p1, this.model.page(g.pageId), g.mark);
+  }
+
+  /**
+   * 寸法線ツールで2点から作る寸法の向きと位置。自由角度なら2点を結ぶ向き、
+   * そうでなければドラッグの向きに近い水平/垂直にそろえ、寸法線を遠いほうの点の外へ 24pt 出す
+   */
+  dimPlacement(p0, p1, free = this.dimFree) {
+    if (free) return { off: 24 };
+    const dimAngle = nearestAxis(p0, p1);
+    const { ux, uy } = dimFrame(p0, p1, dimAngle);
+    const spread = Math.abs((p1[0] - p0[0]) * -uy + (p1[1] - p0[1]) * ux);
+    return { dimAngle, off: +(spread / 2 + 24).toFixed(2) };
+  }
+
+  /** 寸法線の位置(法線の向き n と、n 方向の座標) */
+  dimLineAt(sh) {
+    const [a, b] = sh.pts;
+    const { ux, uy } = dimFrame(a, b, sh.dimAngle ?? null);
+    const n = [-uy, ux];
+    const m = mid(a, b);
+    return { n, at: m[0] * n[0] + m[1] * n[1] + (sh.off ?? 24) };
+  }
+  /** 点を動かしたあと、寸法線が前と同じ位置に来るように off を直す */
+  keepDimLineAt(sh, prev) {
+    const cur = this.dimLineAt({ ...sh, off: 0 });
+    const s = cur.n[0] * prev.n[0] + cur.n[1] * prev.n[1] < 0 ? -1 : 1;
+    sh.off = +(s * prev.at - cur.at).toFixed(2);
+  }
+
+  /** 選んだ寸法線を、水平・垂直 ⇔ 自由角度に切り替える(数値も測り直す) */
+  setDimFreeOf(sh, free, page) {
+    if (sh.type !== "dim" || sh.one || sh.noExt) return;
+    if (free === (sh.dimAngle == null)) return;
+    const side = (sh.off ?? 24) < 0 ? -1 : 1;
+    const place = this.dimPlacement(sh.pts[0], sh.pts[1], free);
+    if (free) delete sh.dimAngle;
+    else sh.dimAngle = place.dimAngle;
+    sh.off = place.off * side;
+    sh.text = refreshedDimText(sh.text, dimLength(sh), page?.scale);
   }
 
   /** 円: 中心 c と、円周上の点 p から、外接の対角2点 */
@@ -1047,14 +1087,16 @@ export class Editor {
       case "cloud":
         this.addAndSelect(pageId, { type: "cloud", pts: rectPoints(g.p0, p1), pitch: this.cloudPitch, style: { ...this.style } });
         break;
-      case "dim":
+      case "dim": {
+        const place = this.dimPlacement(g.p0, p1);
         this.emit("dim-request", {
           pageId,
-          create: (text) => this.addAndSelect(pageId, { type: "dim", pts: [g.p0, p1], off: 24, size: this.dimSize, endStyle: this.dimEnd.style, endSize: this.dimEnd.size, text, style: { ...this.style, width: Math.min(this.style.width, 2) } }),
-          length: dist(g.p0, p1),
+          create: (text) => this.addAndSelect(pageId, { type: "dim", pts: [g.p0, p1], ...place, size: this.dimSize, endStyle: this.dimEnd.style, endSize: this.dimEnd.size, text, style: { ...this.style, width: Math.min(this.style.width, 2) } }),
+          length: dimLength({ pts: [g.p0, p1], dimAngle: place.dimAngle }),
           scale: page.scale,
         });
         break;
+      }
       case "calib":
         this.emit("calib-request", { pageId, p0: g.p0, p1, length: dist(g.p0, p1) });
         break;
@@ -1719,9 +1761,9 @@ export class Editor {
         }
       } else if (kind === "off") {
         const [a, b] = shape.pts;
-        const L = dist(a, b) || 1;
-        const nx = -(b[1] - a[1]) / L;
-        const ny = (b[0] - a[0]) / L;
+        const fr = dimFrame(a, b, shape.dimAngle ?? null);
+        const nx = -fr.uy;
+        const ny = fr.ux;
         const m = mid(a, b);
         shape.off = (q[0] - m[0]) * nx + (q[1] - m[1]) * ny;
       } else if (kind === "edge") {
@@ -1774,8 +1816,10 @@ export class Editor {
         const r = this.aid.resolve(q, { pts: hPts, p0: lineLike ? others[0] : null, ev });
         q = this.clampToPage(r.p, pageId);
         hMark = r.mark;
+        const keepLine = shape.type === "dim" && shape.dimAngle != null && this.dimLineAt(shape);
         shape.pts[idx] = q;
-        if (shape.type === "dim") shape.text = refreshedDimText(shape.text, dist(shape.pts[0], shape.pts[1]), page.scale); // 端点を動かしたら数値も測り直す
+        if (keepLine) this.keepDimLineAt(shape, keepLine); // 水平・垂直の寸法は、端点を動かしても寸法線の位置を動かさない
+        if (shape.type === "dim") shape.text = refreshedDimText(shape.text, dimLength(shape), page.scale); // 端点を動かしたら数値も測り直す
       }
       el.draft.replaceChildren();
       this.aid.drawMark(el.draft, hMark);
@@ -1883,6 +1927,7 @@ export class Editor {
       if (d.dimSize) this.dimSize = d.dimSize;
       if (d.measureWidth) this.measureWidth = d.measureWidth;
       if (d.dimEnd) Object.assign(this.dimEnd, d.dimEnd);
+      if (typeof d.dimFree === "boolean") this.dimFree = d.dimFree;
       if (d.cloudPitch) this.cloudPitch = d.cloudPitch;
       if (d.arrowSize) this.arrowSize = d.arrowSize;
       if (d.leader) Object.assign(this.leader, d.leader);
@@ -1895,7 +1940,7 @@ export class Editor {
   }
   saveDefaults() {
     try {
-      localStorage.setItem("apdf_defaults_v1", JSON.stringify({ style: this.style, textStyle: this.textStyle, dimSize: this.dimSize, measureWidth: this.measureWidth, dimEnd: this.dimEnd, cloudPitch: this.cloudPitch, arrowSize: this.arrowSize, leader: this.leader, arc: this.arc, eraser: this.eraser, modes: this.modes }));
+      localStorage.setItem("apdf_defaults_v1", JSON.stringify({ style: this.style, textStyle: this.textStyle, dimSize: this.dimSize, measureWidth: this.measureWidth, dimEnd: this.dimEnd, dimFree: this.dimFree, cloudPitch: this.cloudPitch, arrowSize: this.arrowSize, leader: this.leader, arc: this.arc, eraser: this.eraser, modes: this.modes }));
     } catch {
       /* 保存できなくてもこのセッションでは有効 */
     }
@@ -2630,7 +2675,7 @@ export class Editor {
         if (sh.locked || !isLayerVisible(sh.layer || "0", this.model.layers)) return;
         const t = stretchShape(sh, win, dx, dy, shapeBounds(sh, page));
         if (t) {
-          if (t.type === "dim") t.text = refreshedDimText(t.text, dist(t.pts[0], t.pts[1]), page.scale);
+          if (t.type === "dim") t.text = refreshedDimText(t.text, dimLength(t), page.scale);
           page.shapes[i] = t;
           n++;
         }

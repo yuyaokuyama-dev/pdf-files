@@ -194,27 +194,76 @@ export function arrowShaft(p0, p1, size) {
 }
 
 /**
+ * 寸法の向きと長さ。angle(度, 画面で時計回り)が null なら2点を結ぶ向き(自由角度)。
+ * 数値なら その向き(0=水平, 90=垂直)へ投影した長さを測る。u は p0→p1 側を向く単位ベクトル
+ */
+export function dimFrame(p0, p1, angle = null) {
+  const dx = p1[0] - p0[0];
+  const dy = p1[1] - p0[1];
+  if (angle == null) {
+    const L = Math.hypot(dx, dy);
+    return { L, ux: L ? dx / L : 1, uy: L ? dy / L : 0 };
+  }
+  const a = ((angle % 360) + 360) % 360;
+  const t = (a * Math.PI) / 180;
+  const cx = a % 180 === 0 ? (a === 0 ? 1 : -1) : a % 90 === 0 ? 0 : Math.cos(t);
+  const cy = a % 180 === 0 ? 0 : a % 90 === 0 ? (a === 90 ? 1 : -1) : Math.sin(t);
+  const proj = dx * cx + dy * cy;
+  const s = proj < 0 ? -1 : 1;
+  return { L: Math.abs(proj), ux: cx * s, uy: cy * s };
+}
+
+/** 寸法図形の測った長さ(pt)。水平・垂直の寸法はその向きの長さ */
+export const dimLength = (sh) => dimFrame(sh.pts[0], sh.pts[1], sh.dimAngle ?? null).L;
+
+/** 2点のドラッグの向きに近いほうの軸(0=水平, 90=垂直) */
+export const nearestAxis = (p0, p1) => (Math.abs(p1[0] - p0[0]) >= Math.abs(p1[1] - p0[1]) ? 0 : 90);
+
+/** 角度を [0,180) にそろえる(寸法の向きは表裏を区別しない) */
+export const normDimAngle = (a) => {
+  const v = ((Math.round(a * 1e6) / 1e6) % 180 + 180) % 180;
+  return v;
+};
+
+/**
  * 寸法線の幾何。p0,p1: 測点、off: 法線方向へのオフセット(pt)。
  * opts.endStyle: "dot"(黒丸) | "arrow"(矢印)  opts.endSize: 端部のサイズ(pt)  opts.textOff: 寸法値を動かしたときの移動量
  * 文字は常に寸法線の「上側」(文字の向きから見て寸法線が文字の下に来る側)に置く。縦寸法は下から上へ読む向き。
  * 返り値: 補助線2本・寸法線・端部・文字位置と角度・引き出し線
  */
 export function dimensionGeometry(p0, p1, off, size = 12, opts = {}) {
-  const { endStyle = "arrow", endSize = 6, textOff = null, oneEnd = false, ul = false, textW = 0 } = opts;
-  const L = dist(p0, p1);
-  const ux = L ? (p1[0] - p0[0]) / L : 1;
-  const uy = L ? (p1[1] - p0[1]) / L : 0;
+  const { endStyle = "arrow", endSize = 6, textOff = null, oneEnd = false, ul = false, textW = 0, angle = null } = opts;
+  const { L, ux, uy } = dimFrame(p0, p1, angle);
   const nx = -uy;
   const ny = ux;
-  const sgn = off >= 0 ? 1 : -1;
-  const a0 = [p0[0] + nx * off, p0[1] + ny * off];
-  const a1 = [p1[0] + nx * off, p1[1] + ny * off];
-  const ext = endStyle === "dot" ? 0 : 4 * sgn; // 補助線は寸法線より少し突き出す(黒丸のときは突き出さない)
-  const e0 = [a0[0] + nx * ext, a0[1] + ny * ext];
-  const e1 = [a1[0] + nx * ext, a1[1] + ny * ext];
-  const gap = 2 * sgn; // 測点から少し離して始める
-  const s0 = [p0[0] + nx * gap, p0[1] + ny * gap];
-  const s1 = [p1[0] + nx * gap, p1[1] + ny * gap];
+  let a0, a1, e0, e1, s0, s1;
+  if (angle == null) {
+    // 自由角度(平行寸法): 2点を結ぶ線に平行
+    const sgn = off >= 0 ? 1 : -1;
+    a0 = [p0[0] + nx * off, p0[1] + ny * off];
+    a1 = [p1[0] + nx * off, p1[1] + ny * off];
+    const ext = endStyle === "dot" ? 0 : 4 * sgn; // 補助線は寸法線より少し突き出す(黒丸のときは突き出さない)
+    e0 = [a0[0] + nx * ext, a0[1] + ny * ext];
+    e1 = [a1[0] + nx * ext, a1[1] + ny * ext];
+    const gap = 2 * sgn; // 測点から少し離して始める
+    s0 = [p0[0] + nx * gap, p0[1] + ny * gap];
+    s1 = [p1[0] + nx * gap, p1[1] + ny * gap];
+  } else {
+    // 水平・垂直(回転寸法): 寸法線は angle の向き。位置は2点の中間から off だけ法線方向。補助線の長さは点ごとに違う
+    const c0 = p0[0] * nx + p0[1] * ny;
+    const c1 = p1[0] * nx + p1[1] * ny;
+    const at = (c0 + c1) / 2 + off;
+    const side = (p, d) => {
+      const sg = d >= 0 ? 1 : -1;
+      const a = [p[0] + nx * d, p[1] + ny * d];
+      const ext = endStyle === "dot" ? 0 : 4 * sg;
+      const e = [a[0] + nx * ext, a[1] + ny * ext];
+      const s = Math.abs(d) > 2 ? [p[0] + nx * 2 * sg, p[1] + ny * 2 * sg] : a;
+      return [a, e, s];
+    };
+    [a0, e0, s0] = side(p0, at - c0);
+    [a1, e1, s1] = side(p1, at - c1);
+  }
   // 文字の角度は [-90, 90) に正規化(縦は -90° = 下から上へ読む)
   let ang = (Math.atan2(uy, ux) * 180) / Math.PI;
   if (ang >= 90) ang -= 180;
@@ -277,7 +326,7 @@ export function dimensionGeometry(p0, p1, off, size = 12, opts = {}) {
 }
 
 /** 図形の寸法線オプション(未設定の既存データは従来どおり矢印) */
-export const dimOpts = (sh, textW) => ({ endStyle: sh.endStyle ?? "arrow", endSize: sh.endSize ?? (sh.size || 12) / 2, textOff: sh.textOff ?? null, oneEnd: !!sh.one, ul: !!sh.ul, textW: textW ?? String(sh.text ?? "").length * (sh.size || 12) * 0.6 });
+export const dimOpts = (sh, textW) => ({ angle: sh.dimAngle ?? null, endStyle: sh.endStyle ?? "arrow", endSize: sh.endSize ?? (sh.size || 12) / 2, textOff: sh.textOff ?? null, oneEnd: !!sh.one, ul: !!sh.ul, textW: textW ?? String(sh.text ?? "").length * (sh.size || 12) * 0.6 });
 
 /* ---------- 縮尺・計測 ---------- */
 

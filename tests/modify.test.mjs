@@ -282,3 +282,13 @@ test("円のトリム: 2点で交わる弦の片側を消すと、残りは1つ�
   assert.ok(Math.abs(out[0].u0 - 180) < 0.5 && Math.abs(out[0].sweep - 180) < 0.5);
   assert.equal(trimArc([0, 0], 100, 0, 360, [[[0, 0], [200, 0]]], [0, 100]), null); // 交点1つでは足りない
 });
+
+test("水平・垂直の寸法: 90°回すと垂直に、鏡像・移動では向きを保つ", () => {
+  const sh = { id: "d", type: "dim", pts: [[0, 0], [100, 20]], dimAngle: 0, off: 34, text: "100" };
+  assert.equal(transformShape(sh, rotateM([0, 0], 90)).dimAngle, 90);
+  assert.equal(transformShape(sh, rotateM([0, 0], 30)).dimAngle, 30);
+  assert.equal(transformShape(sh, moveM(5, 5)).dimAngle, 0);
+  assert.equal(transformShape(sh, mirrorM([0, 0], [0, 10])).dimAngle, 0, "縦の軸で鏡像にしても水平のまま");
+  assert.equal(transformShape({ ...sh, dimAngle: 90 }, mirrorM([0, 0], [10, 10])).dimAngle, 0, "45°の軸で鏡像にすると垂直→水平");
+  assert.equal(transformShape({ ...sh, dimAngle: undefined }, rotateM([0, 0], 90)).dimAngle, undefined, "自由角度の寸法はそのまま");
+});
