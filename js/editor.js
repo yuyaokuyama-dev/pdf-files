@@ -37,7 +37,12 @@ const REGION_MARGIN = IS_IOS ? 0.1 : 0.25;
 // 拡大縮小・スクロールの途中で白いページが見えないよう、各ページに「下絵」(低解像度のページ全体)を1枚ずつ持たせる。
 // 細かい描画(倍率に合わせた画像)が出来上がるまでは下絵が見えるので、ファイルを読み込み直すような白い点滅が出ない
 const BASE_PIXELS = 1_000_000; // 下絵1枚の画素数(A4で約170%相当。拡大すればぼやけるが、すぐ細かい描画に置き換わる)
-const BASE_KEEP = 12; // 画面から離れたページの下絵をいくつまで残すか(iPhoneのメモリに収まる量)
+const BASE_KEEP = IS_IOS ? 8 : 12; // 画面から離れたページの下絵をいくつまで残すか(iPhoneのメモリに収まる量)
+// iPhone/iPad では、細かい描画(倍率に合わせた画像)を全ページ合わせてこの画素数までにする。
+// 画面の外(先読みの範囲)のページから手放す。見えているページは手放さない(下絵が残るので白くはならない)
+const IOS_PIXEL_BUDGET = 16_000_000;
+// 読み込み直しが続いたあとの控えめな描画(app.js の bootguard から切り替える)
+const LOW_MEM_MAX_PIXELS = 4_000_000;
 const MAX_ZOOM = 99.99; // 表示倍率の上限(9999%)。ページ全体を描ききれない倍率では、見えている範囲だけを描き直す
 
 /** canvas の画像メモリをすぐ手放す(iOS の Safari は、捨てた canvas のメモリを GC まで抱えたままにする) */
@@ -139,7 +144,7 @@ export class Editor {
     viewer.addEventListener("scroll", () => {
       this.updateCurrentPage();
       clearTimeout(this._st);
-      this._st = setTimeout(() => { this.refreshRegions(); this.emit("view"); }, 120);
+      this._st = setTimeout(() => { this.refreshRegions(); this.renderVisibleMissing(); this.emit("view"); }, 120);
     }, { passive: true });
     viewer.addEventListener("pointerdown", (e) => this.onViewerPointerDown(e), true);
     viewer.addEventListener("pointermove", (e) => this.onViewerPointerMove(e), true);
@@ -341,9 +346,11 @@ export class Editor {
     const el = this.els.get(id);
     if (!page || !el) return;
     const want = this.zoom * this.dpr;
-    const partial = page.w * page.h * want * want > MAX_PIXELS;
+    const maxPx = this.lowMem ? Math.min(MAX_PIXELS, LOW_MEM_MAX_PIXELS) : MAX_PIXELS;
+    const partial = page.w * page.h * want * want > maxPx;
     if (!force && el.renderedScale && Math.abs(el.renderedScale - want) < 0.001 && !!el.region === partial) return;
     const token = ++el.token;
+    el.busy = token; // 描いている途中(renderVisibleMissing が二重に描き始めないように)
     el.task?.cancel?.();
     let pdfPage = null;
     try {
@@ -359,7 +366,7 @@ export class Editor {
     if (partial) region = this.visibleRegion(id) || region;
     const rw = region.x1 - region.x, rh = region.y1 - region.y;
     let scale = want;
-    if (rw * rh * scale * scale > MAX_PIXELS) scale = Math.sqrt(MAX_PIXELS / (rw * rh));
+    if (rw * rh * scale * scale > maxPx) scale = Math.sqrt(maxPx / (rw * rh));
     const w = Math.max(1, Math.round(rw * scale));
     const h = Math.max(1, Math.round(rh * scale));
     const tmp = document.createElement("canvas");
@@ -408,6 +415,45 @@ export class Editor {
     // (縮小表示で描いた小さい画像で、細かい下絵を上書きしない)
     if (!partial && el.baseScale < Math.min(this.baseScaleFor(page), scale) - 1e-6) this.setBaseFrom(el, page, el.canvas, scale);
     this.touchBase(id);
+    if (IS_IOS || this.lowMem) this.trimCanvases(id);
+  }
+
+  /** 細かい描画の合計が上限を超えたら、画面から遠いページのものから手放す(iPhone/iPad のメモリ対策) */
+  trimCanvases(keepId) {
+    const budget = this.lowMem ? IOS_PIXEL_BUDGET / 2 : IOS_PIXEL_BUDGET;
+    const vr = this.viewer.getBoundingClientRect();
+    let total = 0;
+    const far = [];
+    for (const [id, el] of this.els) {
+      if (!el.renderedScale) continue;
+      const px = el.canvas.width * el.canvas.height;
+      total += px;
+      if (id === keepId) continue;
+      const r = el.wrap.getBoundingClientRect();
+      const d = Math.max(r.top - vr.bottom, vr.top - r.bottom, r.left - vr.right, vr.left - r.right);
+      if (d > 0) far.push({ id, px, d });
+    }
+    far.sort((a, b) => b.d - a.d);
+    for (const f of far) {
+      if (total <= budget) break;
+      this.releaseCanvas(f.id);
+      total -= f.px;
+    }
+  }
+
+  /** 見えているのに細かい描画がないページを描く(trimCanvases で手放したあと、スクロールで戻ってきたとき) */
+  renderVisibleMissing() {
+    const vr = this.viewer.getBoundingClientRect();
+    for (const [id, el] of this.els) {
+      if (el.renderedScale || el.busy === el.token) continue;
+      const r = el.wrap.getBoundingClientRect();
+      if (r.bottom >= vr.top && r.top <= vr.bottom && r.right >= vr.left && r.left <= vr.right) this.renderCanvas(id);
+    }
+  }
+
+  /** 読み込み直しが続いたあとは、描く画像を小さめにする */
+  setLowMemory(on) {
+    this.lowMem = !!on;
   }
 
   baseScaleFor(page) {
@@ -472,6 +518,11 @@ export class Editor {
     el.renderedScale = 0;
     el.region = null;
     delete el.wrap.dataset.rendered;
+    // iPhone/iPad: 画面から外れたページの、pdf.js が抱えている展開済みの画像・フォントも手放す(描画中なら描き終わってから)
+    if (IS_IOS || this.lowMem) {
+      const page = this.model.page(id);
+      if (page) this.getPdfPage(page).then((p) => p?.cleanup?.()).catch(() => {});
+    }
   }
 
   /* ---------- ズーム ---------- */
