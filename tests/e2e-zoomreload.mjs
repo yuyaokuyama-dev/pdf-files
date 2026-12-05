@@ -34,6 +34,21 @@ const mem = await page.evaluate(() => {
 check("拡大縮小で使い終わった canvas の画像メモリを残さない", mem.made >= 8 && mem.leaked === 0, JSON.stringify(mem));
 check("表示中のページは描けている", await page.evaluate(() => { const ed = window.__apdf.editor; const el = ed.els.get(window.__apdf.model.pages[0].id); return el.canvas.isConnected && el.canvas.width > 1 && !!el.wrap.dataset.rendered; }));
 
+// 画像の合計を抑えるために手放したページも、見えたら描き直される(スクロールの止まったとき)
+const redraw = await page.evaluate(async () => {
+  const S = window.__apdf, ed = S.editor;
+  ed.setZoom(1);
+  await new Promise((r) => setTimeout(r, 500));
+  const id = S.model.pages[0].id;
+  ed.viewer.scrollTop = 0;
+  ed.releaseCanvas(id);
+  const before = !!ed.els.get(id).renderedScale;
+  ed.viewer.dispatchEvent(new Event("scroll"));
+  await new Promise((r) => setTimeout(r, 900));
+  return { before, after: !!ed.els.get(id).renderedScale };
+});
+check("手放したページが見えたら描き直す", !redraw.before && redraw.after, JSON.stringify(redraw));
+
 // 2ページ目の途中を 300% で見ている状態にする
 const want = await page.evaluate(async () => {
   const S = window.__apdf, ed = S.editor;
@@ -57,6 +72,33 @@ const got = await page.evaluate(() => { const ed = window.__apdf.editor; return 
 check("読み込み直しても同じファイルが開く", got.id === want.id, JSON.stringify(got));
 check("読み込み直しても開いていたページに戻る(1ページ目に戻らない)", got.page === 1 && got.cur === want.cur, JSON.stringify({ got, want }));
 check("倍率と、ページ内の位置も戻る", Math.abs(got.zoom - 3) < 1e-6 && Math.abs(got.x - want.x) < 2 && Math.abs(got.y - want.y) < 2, JSON.stringify({ got, want }));
+
+// 読み込み直しが「続いた」とき(起動直後に落ちる)は、同じ倍率に戻さない/それでも続けば自動では開かない
+// - 同じページ・倍率をそのまま開き直すと同じ所でまたメモリが尽き、Safari が「問題が繰り返し起きました」で止まる
+check("ふだんの起動は level 0", await page.evaluate(() => window.__apdf.boot.level === 0));
+await page.evaluate(() => window.__apdf.boot.simulateCrash()); // 落ちたのと同じ(画面を閉じた記録が残らない)
+await page.reload();
+await page.waitForFunction(() => window.__apdf?.model?.pages.length > 0 && window.__apdf.viewReady, null, { timeout: 20000 });
+await page.waitForTimeout(500);
+const safe = await page.evaluate(() => { const S = window.__apdf, ed = S.editor; return { level: S.boot.level, low: !!ed.lowMem, ...ed.getView(), cur: ed.curPageId, id: S.model.meta.projectId }; });
+check("起動直後に落ちたあとは level 1・控えめな描画", safe.level === 1 && safe.low, JSON.stringify(safe));
+check("level 1: 同じファイルの同じページは開く", safe.id === want.id && safe.page === 1 && safe.cur === want.cur, JSON.stringify(safe));
+check("level 1: 倍率は戻さない(幅に合わせる)", safe.zoom < 3 - 0.5, JSON.stringify(safe));
+const big = await page.evaluate(() => Math.max(...[...window.__apdf.editor.els.values()].map((e) => e.canvas.width * e.canvas.height)));
+check("level 1: 1枚の画像は400万画素まで", big <= 4_000_000, String(big));
+
+await page.evaluate(() => window.__apdf.boot.simulateCrash());
+await page.reload();
+await page.waitForFunction(() => window.__apdf?.boot && window.__apdf.editor && window.__apdf.tabs?.length > 0, null, { timeout: 20000 });
+await page.waitForTimeout(1500);
+const stop = await page.evaluate(() => ({ level: window.__apdf.boot.level, pages: window.__apdf.model.pages.length, banner: !document.querySelector("#banner").hidden && document.querySelector("#banner").textContent }));
+check("続けて落ちたら level 2: ファイルを自動では開かない", stop.level === 2 && stop.pages === 0, JSON.stringify(stop));
+check("level 2: 自動で開かなかったことを知らせる", typeof stop.banner === "string" && stop.banner.includes("自動では開きません"), JSON.stringify(stop));
+
+// ふつうに閉じて開き直せば(pagehide あり)元どおり開く
+await page.reload();
+await page.waitForFunction(() => window.__apdf?.model?.pages.length > 0 && window.__apdf.viewReady, null, { timeout: 20000 });
+check("正常に閉じたあとは level 0 に戻り、自動で開く", await page.evaluate(() => window.__apdf.boot.level === 0 && window.__apdf.model.pages.length > 0));
 
 check("JSエラーなし", errors.length === 0, errors.join("\n"));
 await env.close();

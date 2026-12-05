@@ -19,6 +19,7 @@ import { textMetrics, serializeOverlay } from "./render.js";
 import * as G from "./google.js";
 import { APP_VERSION, APP_DATE } from "./version.js";
 import { browseDrive } from "./drivebrowse.js";
+import { startBootGuard } from "./bootguard.js";
 import { parsePageRange, isIOSLike, buildPrintRoot, startPrint, cleanupPrint } from "./print.js";
 import { makeScale, formatLength, PAPERS, guessPaper, scaleFromPaper } from "./geometry.js";
 import { fileToDataUrl, downscaleToDataUrl, stampFromImage, makeHankoDataUrl, loadImage, renderPageJpeg } from "./raster.js";
@@ -32,6 +33,9 @@ import { $, esc, toast, busy, dialog, confirmDialog, alertDialog, promptDialog, 
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdf.worker.min.mjs", import.meta.url).href;
 const PDF_OPTS = {
+  // iPhone/iPad では、PDFの中の大きな画像(図面のスキャンなど)を約800万画素までに縮めて読み込む。
+  // 元の大きさのまま展開すると1枚で数百MBになり、Safari がページごと読み込み直してしまう
+  ...(isIOSLike() ? { canvasMaxAreaInBytes: 32 * 1024 * 1024 } : {}),
   cMapUrl: new URL("../vendor/cmaps/", import.meta.url).href,
   cMapPacked: true,
   standardFontDataUrl: new URL("../vendor/standard_fonts/", import.meta.url).href,
@@ -45,6 +49,9 @@ const S = { user: null, store: null, model: null, editor: null, thumbs: null, pr
   // タブ(このウィンドウで開いているファイル)と、別ウィンドウで開いた場合の対象ファイル
   tabs: [], tabNames: new Map(), tabBar: null, win: null, winId: uid(), popupDoc: new URLSearchParams(location.search).get("doc") };
 window.__apdf = S; // 動作確認用
+// 落ちてすぐ読み込み直し、が続いていないか(bootguard.js)。続いていたら控えめに開く
+S.boot = startBootGuard();
+S.safeView = S.boot.level >= 1;
 S.exportPdf = exportPdf;
 S.G = G;
 S.openSettings = () => openSettings(); // 動作確認用
@@ -295,7 +302,12 @@ async function enterApp(user) {
   for (const id of opened) if (!S.tabs.includes(id)) S.tabs.push(id);
   const last = S.popupDoc || (resumed ? await S.store.getSetting("lastProject", null) : null);
   let restored = S.model.pages.length > 0;
-  for (const id of restored ? [] : [last, ...S.tabs.slice().reverse()]) {
+  // 読み込み直しが続いたときは、ファイルを自動では開かない(開くとまた同じ所で落ちる)。タブや履歴から開ける
+  const skipAuto = S.boot.level >= 2 && !S.popupDoc;
+  if (skipAuto && (last || S.tabs.length)) {
+    showBanner("前回、表示中に問題が起きて何度も読み込み直されたため、ファイルを自動では開きませんでした。上のタブか「履歴から開く」から開けます(大きく拡大していた場合は、幅に合わせた倍率で開きます)。", [{ label: "閉じる" }]);
+  }
+  for (const id of restored || skipAuto ? [] : [last, ...S.tabs.slice().reverse()]) {
     if (!id || elsewhere(id)) continue;
     try {
       restored = await openProject(id, { silent: true });
@@ -373,6 +385,7 @@ function initUI() {
     onReorder: (ids) => { S.tabs = ids; renderTabs(); },
   });
   S.editor = new Editor({ model: new DocModel(), viewer: $("#viewer"), pagesEl: $("#pages"), getPdfPage });
+  S.editor.setLowMemory(S.safeView); // 読み込み直しが続いたあとは、描く画像を小さめにする
   S.thumbs = new Thumbs({
     el: $("#thumbs"),
     editor: S.editor,
@@ -773,7 +786,13 @@ function setDoc(model, { fit = true } = {}) {
     requestAnimationFrame(() => {
       if (S.model !== model) return;
       // 前に開いていた位置があればそこへ戻す(なければ幅に合わせる)
-      if (!S.editor.setView(loadViews()[model.meta.projectId])) S.editor.fitWidth();
+      let v = loadViews()[model.meta.projectId];
+      if (v && S.safeView) {
+        // 読み込み直しが続いたあと: 同じ倍率に戻すとまた落ちるので、ページだけ戻して幅に合わせる
+        S.editor.fitWidth();
+        v = { ...v, x: 0, y: Math.max(0, v.y - 40), zoom: S.editor.zoom };
+      }
+      if (!S.editor.setView(v)) S.editor.fitWidth();
       S.viewReady = true;
     });
   } else S.viewReady = true;
