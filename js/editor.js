@@ -30,6 +30,10 @@ export function penMinDist(zoom) {
 const DRAW_TOOLS = new Set(["pen", "line", "arrow", "rect", "ellipse", "arc", "cloud", "polygon", "polyline", "text", "leader", "dim", "calib", "measure", "sign", "stamp"]);
 const LINE_TOOLS = new Set(["line", "arrow", "arc", "dim", "calib", "measure"]);
 const MAX_PIXELS = 16_000_000;
+// 拡大縮小・スクロールの途中で白いページが見えないよう、各ページに「下絵」(低解像度のページ全体)を1枚ずつ持たせる。
+// 細かい描画(倍率に合わせた画像)が出来上がるまでは下絵が見えるので、ファイルを読み込み直すような白い点滅が出ない
+const BASE_PIXELS = 1_000_000; // 下絵1枚の画素数(A4で約170%相当。拡大すればぼやけるが、すぐ細かい描画に置き換わる)
+const BASE_KEEP = 12; // 画面から離れたページの下絵をいくつまで残すか(iPhoneのメモリに収まる量)
 const MAX_ZOOM = 99.99; // 表示倍率の上限(9999%)。ページ全体を描ききれない倍率では、見えている範囲だけを描き直す
 
 export const isDrawTool = (t) => DRAW_TOOLS.has(t);
@@ -140,7 +144,15 @@ export class Editor {
     viewer.addEventListener("wheel", (e) => {
       if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
-      this.zoomAt(this.zoom * Math.exp(-e.deltaY * 0.0025), e.clientX, e.clientY);
+      // トラックパッドのピンチやホイールは1秒に何十回も届く。1フレームに1回だけまとめて倍率を変える(ページの並べ直しを減らす)
+      this._wheelF = (this._wheelF || 1) * Math.exp(-e.deltaY * 0.0025);
+      this._wheelAt = [e.clientX, e.clientY];
+      this._wheelRaf ||= requestAnimationFrame(() => {
+        const f = this._wheelF;
+        this._wheelF = 1;
+        this._wheelRaf = 0;
+        this.zoomAt(this.zoom * f, ...this._wheelAt);
+      });
     }, { passive: false });
     this.keys = new KeyMatcher({ onFire: (id) => this.runShortcut(id), onChange: (buf) => this.emit("shortcut-buffer", buf) });
     this.keys.setMap(resolveShortcuts(null));
@@ -206,7 +218,8 @@ export class Editor {
   rebuildPages() {
     const keepTop = this.viewer.scrollTop;
     this.io.disconnect();
-    for (const el of this.els.values()) el.task?.cancel?.();
+    for (const el of this.els.values()) { el.task?.cancel?.(); el.baseTask?.cancel?.(); }
+    this.baseLru = [];
     this.pagesEl.replaceChildren();
     this.els.clear();
     this.sigs.clear();
@@ -224,6 +237,9 @@ export class Editor {
     wrap.className = "page";
     wrap.dataset.id = page.id;
     const canvas = document.createElement("canvas");
+    const base = document.createElement("canvas");
+    base.className = "pdf-base";
+    base.setAttribute("aria-hidden", "true");
     const svg = sv("svg", { class: "overlay", viewBox: `0 0 ${page.w} ${page.h}`, preserveAspectRatio: "none" });
     const layer = sv("g", { class: "layer" });
     const draft = sv("g", { class: "draft", "pointer-events": "none" });
@@ -235,8 +251,8 @@ export class Editor {
     draftSvg.append(draft);
     const no = document.createElement("div");
     no.className = "pageno";
-    wrap.append(canvas, svg, draftSvg, no);
-    const el = { wrap, canvas, svg, layer, draft, draftSvg, ui, no, renderedScale: 0, task: null, token: 0 };
+    wrap.append(canvas, base, svg, draftSvg, no);
+    const el = { wrap, canvas, base, baseScale: 0, baseTask: null, svg, layer, draft, draftSvg, ui, no, renderedScale: 0, task: null, token: 0 };
     this.els.set(page.id, el);
     svg.addEventListener("pointerdown", (e) => this.onPointerDown(e, page.id));
     svg.addEventListener("pointermove", (e) => {
@@ -327,6 +343,9 @@ export class Editor {
       console.warn(e);
     }
     if (token !== el.token) return;
+    // 細かい描画が一部分だけのときは、残りを下絵で埋める(先に下絵を作る。小さいのですぐ描ける)
+    if (partial && pdfPage && !el.baseScale) await this.renderBase(id, pdfPage);
+    if (token !== el.token) return;
     let region = { x: 0, y: 0, x1: page.w, y1: page.h };
     if (partial) region = this.visibleRegion(id) || region;
     const rw = region.x1 - region.x, rh = region.y1 - region.y;
@@ -370,6 +389,62 @@ export class Editor {
     }
     el.renderedScale = want;
     el.wrap.dataset.rendered = "1";
+    // ページ全体を描いたときは、それを縮めて下絵にする(PDFをもう一度描かずに済む)
+    // (縮小表示で描いた小さい画像で、細かい下絵を上書きしない)
+    if (!partial && el.baseScale < Math.min(this.baseScaleFor(page), scale) - 1e-6) this.setBaseFrom(el, page, el.canvas, scale);
+    this.touchBase(id);
+  }
+
+  baseScaleFor(page) {
+    return Math.min(2, Math.sqrt(BASE_PIXELS / (page.w * page.h)));
+  }
+  setBaseFrom(el, page, src, srcScale) {
+    const s = Math.min(this.baseScaleFor(page), srcScale);
+    const w = Math.max(1, Math.round(page.w * s)), h = Math.max(1, Math.round(page.h * s));
+    if (el.base.width !== w || el.base.height !== h) { el.base.width = w; el.base.height = h; }
+    const g = el.base.getContext("2d");
+    g.imageSmoothingQuality = "high";
+    g.drawImage(src, 0, 0, w, h);
+    el.baseScale = s;
+  }
+  /** 下絵(低解像度のページ全体)を PDF から描く */
+  async renderBase(id, pdfPage) {
+    const page = this.model.page(id);
+    const el = this.els.get(id);
+    if (!page || !el || !pdfPage) return;
+    const s = this.baseScaleFor(page);
+    const w = Math.max(1, Math.round(page.w * s)), h = Math.max(1, Math.round(page.h * s));
+    const tmp = document.createElement("canvas");
+    tmp.width = w;
+    tmp.height = h;
+    const g = tmp.getContext("2d");
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, w, h);
+    el.baseTask?.cancel?.();
+    const task = pdfPage.render({ canvasContext: g, canvas: tmp, viewport: pdfPage.getViewport({ scale: w / page.w, rotation: ((page.baseRot || 0) + page.rot) % 360 }), optionalContentConfigPromise: pdfPage.pfOc });
+    el.baseTask = task;
+    try {
+      await task.promise;
+    } catch (e) {
+      if (e?.name !== "RenderingCancelledException") console.warn("render error", e);
+      return;
+    } finally {
+      if (el.baseTask === task) el.baseTask = null;
+    }
+    this.setBaseFrom(el, page, tmp, s);
+  }
+  /** 最近見たページの下絵を残し、古いものから手放す(メモリを使いすぎない) */
+  touchBase(id) {
+    const lru = (this.baseLru ||= []);
+    const i = lru.indexOf(id);
+    if (i >= 0) lru.splice(i, 1);
+    lru.push(id);
+    while (lru.length > BASE_KEEP) {
+      const k = lru.findIndex((x) => !this.els.get(x)?.renderedScale); // 表示中のページの下絵は手放さない
+      if (k < 0) break;
+      const old = this.els.get(lru.splice(k, 1)[0]);
+      if (old) { old.baseTask?.cancel?.(); old.base.width = old.base.height = 1; old.baseScale = 0; }
+    }
   }
 
   releaseCanvas(id) {
@@ -511,7 +586,7 @@ export class Editor {
   onViewerPointerDown(e) {
     if (e.pointerType !== "touch") return;
     this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (this.touches.size >= 2) this.cancelGesture();
+    if (this.touches.size >= 2) { this.cancelGesture(); this.pendingDeselect = null; }
   }
   onViewerPointerMove(e) {
     if (e.pointerType !== "touch" || !this.touches.has(e.pointerId)) return;
@@ -520,6 +595,11 @@ export class Editor {
   onViewerPointerEnd(e) {
     if (e.pointerType !== "touch") return;
     this.touches.delete(e.pointerId);
+    const pd = this.pendingDeselect;
+    if (pd && pd.id === e.pointerId) {
+      this.pendingDeselect = null;
+      if (e.type === "pointerup" && !this.pinch && Math.hypot(e.clientX - pd.x, e.clientY - pd.y) < 10) this.setSelection(null);
+    }
   }
   twoTouch(e) {
     const [a, b] = [e.touches[0], e.touches[1]];
@@ -528,6 +608,7 @@ export class Editor {
   onViewerTouchStart(e) {
     if (e.touches.length !== 2) return;
     this.cancelGesture();
+    this.pendingDeselect = null;
     const t = this.twoTouch(e);
     const pages = this.viewer.querySelector("#pages") || this.viewer.firstElementChild;
     const r = this.viewer.getBoundingClientRect();
@@ -1572,7 +1653,9 @@ export class Editor {
       if (tool === "lasso") return this.beginLasso(e, pageId, p);
       // 範囲選択ツール、またはマウスのドラッグなら範囲選択。指(タッチ)の選択ツールではスクロールを妨げない
       if (tool === "marquee" || e.pointerType !== "touch") return this.beginMarquee(e, pageId, p, modKey);
-      if (this.sel || this.multi) this.setSelection(null);
+      // 指で何もない所に触れただけでは選択を外さない。2本指で拡大縮小したり、1本指でスクロールしたりすると
+      // 選択が消えてしまうため、動かさずに離した(タップした)ときだけ外す(onViewerPointerEnd)
+      if (this.sel || this.multi) this.pendingDeselect = { id: e.pointerId, x: e.clientX, y: e.clientY };
       return;
     }
     e.preventDefault();
