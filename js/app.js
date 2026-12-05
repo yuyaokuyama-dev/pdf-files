@@ -411,8 +411,8 @@ function initUI() {
   wirePaste();
   wireNetwork();
   $("#viewer").addEventListener("pointerdown", panStart);
-  window.addEventListener("pagehide", () => saveProjectNow());
-  document.addEventListener("visibilitychange", () => document.hidden && saveProjectNow());
+  window.addEventListener("pagehide", () => { saveView(); saveProjectNow(); });
+  document.addEventListener("visibilitychange", () => document.hidden && (saveView(), saveProjectNow()));
 }
 
 /** ショートカットの設定を、キー入力の判定とツールバーの表示(ボタンの説明)に反映する */
@@ -581,6 +581,7 @@ function wireEditorEvents() {
     if (n === 0) showHint("", 0, polygonButtons());
   });
   ed.on("zoom", (z) => ($("#btnZoomFit").textContent = `${Math.round(z * 100)}%`));
+  ed.on("view", scheduleSaveView);
   ed.on("toast", (o) => toast(o.text, o));
   ed.on("leader-edit", leaderEdit);
   ed.on("cmd", (c) => (c ? showHint(c.text, 0, [...(c.done ? [{ label: "完了", primary: true, onClick: () => ed.finishCommand() }] : []), { label: "中止", onClick: () => ed.cancelCommand() }]) : showHint("")));
@@ -707,8 +708,47 @@ async function refreshUnsavedNote() {
  * ドキュメントの切り替え・保存(端末内の自動保存)
  * ======================================================= */
 let thumbTimer = 0;
+/* ---------- 表示位置の記憶 ----------
+ * ファイルごとに、開いていたページ・位置・倍率を端末に覚えておき、開き直したときにそこへ戻す。
+ * iPhone/iPad の Safari はメモリが足りなくなるとページを読み込み直すことがあり、そのときも1ページ目に戻らない。
+ * 読み込み直しの直前でも残るよう、localStorage に同期で書く */
+const VIEW_KEY = "apdf_view_v1";
+const VIEW_KEEP = 50;
+function loadViews() {
+  try {
+    return JSON.parse(localStorage.getItem(VIEW_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+function saveView() {
+  const id = S.model?.meta?.projectId;
+  if (!S.viewReady || !id || !S.model.pages.length) return;
+  const v = S.editor.getView();
+  if (!v) return;
+  const all = loadViews();
+  delete all[id]; // 新しいものを後ろに(古いものから消す)
+  all[id] = v;
+  const keys = Object.keys(all);
+  for (const k of keys.slice(0, Math.max(0, keys.length - VIEW_KEEP))) delete all[k];
+  try {
+    localStorage.setItem(VIEW_KEY, JSON.stringify(all));
+  } catch {}
+}
+let viewTimer = 0;
+function scheduleSaveView() {
+  clearTimeout(viewTimer);
+  viewTimer = setTimeout(saveView, 250);
+}
+S.getSavedView = (id) => loadViews()[id] || null; // 動作確認用
+
 function setDoc(model, { fit = true } = {}) {
   if (saveTimer && S.model && S.model !== model) saveProjectNow(); // 切り替える前のファイルの未保存の変更を保存
+  if (S.model !== model) {
+    clearTimeout(viewTimer);
+    saveView(); // 切り替える前のファイルの表示位置を覚える
+    S.viewReady = false;
+  }
   S.model = model;
   if (model.pages.length) {
     trackOpen(model.meta.projectId);
@@ -729,7 +769,14 @@ function setDoc(model, { fit = true } = {}) {
   updateEmpty();
   updateUndoRedo();
   $("#thumbs").hidden || S.thumbs.refresh(true);
-  if (fit && model.pages.length) requestAnimationFrame(() => S.editor.fitWidth());
+  if (fit && model.pages.length) {
+    requestAnimationFrame(() => {
+      if (S.model !== model) return;
+      // 前に開いていた位置があればそこへ戻す(なければ幅に合わせる)
+      if (!S.editor.setView(loadViews()[model.meta.projectId])) S.editor.fitWidth();
+      S.viewReady = true;
+    });
+  } else S.viewReady = true;
   S.editor.setTool("select");
 }
 

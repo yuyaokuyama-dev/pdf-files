@@ -29,12 +29,21 @@ export function penMinDist(zoom) {
 }
 const DRAW_TOOLS = new Set(["pen", "line", "arrow", "rect", "ellipse", "arc", "cloud", "polygon", "polyline", "text", "leader", "dim", "calib", "measure", "sign", "stamp"]);
 const LINE_TOOLS = new Set(["line", "arrow", "arc", "dim", "calib", "measure"]);
-const MAX_PIXELS = 16_000_000;
+// iPhone/iPad の Safari は使えるメモリが少なく、使いすぎるとページごと読み込み直される(開いていたファイルが閉じて開き直す)。
+// そこでは1枚の画像の上限を半分にし、拡大時に描く範囲の余白も小さくする(見えている範囲はそのままの細かさで描ける)
+const IS_IOS = typeof navigator !== "undefined" && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+const MAX_PIXELS = IS_IOS ? 8_000_000 : 16_000_000;
+const REGION_MARGIN = IS_IOS ? 0.1 : 0.25;
 // 拡大縮小・スクロールの途中で白いページが見えないよう、各ページに「下絵」(低解像度のページ全体)を1枚ずつ持たせる。
 // 細かい描画(倍率に合わせた画像)が出来上がるまでは下絵が見えるので、ファイルを読み込み直すような白い点滅が出ない
 const BASE_PIXELS = 1_000_000; // 下絵1枚の画素数(A4で約170%相当。拡大すればぼやけるが、すぐ細かい描画に置き換わる)
 const BASE_KEEP = 12; // 画面から離れたページの下絵をいくつまで残すか(iPhoneのメモリに収まる量)
 const MAX_ZOOM = 99.99; // 表示倍率の上限(9999%)。ページ全体を描ききれない倍率では、見えている範囲だけを描き直す
+
+/** canvas の画像メモリをすぐ手放す(iOS の Safari は、捨てた canvas のメモリを GC まで抱えたままにする) */
+function freeCanvas(c) {
+  if (c) c.width = c.height = 0;
+}
 
 export const isDrawTool = (t) => DRAW_TOOLS.has(t);
 /** 選択系のツール。marquee=範囲選択(窓・交差)、lasso=投げ縄。どれも選択した図形を動かせる */
@@ -130,7 +139,7 @@ export class Editor {
     viewer.addEventListener("scroll", () => {
       this.updateCurrentPage();
       clearTimeout(this._st);
-      this._st = setTimeout(() => this.refreshRegions(), 120);
+      this._st = setTimeout(() => { this.refreshRegions(); this.emit("view"); }, 120);
     }, { passive: true });
     viewer.addEventListener("pointerdown", (e) => this.onViewerPointerDown(e), true);
     viewer.addEventListener("pointermove", (e) => this.onViewerPointerMove(e), true);
@@ -218,7 +227,7 @@ export class Editor {
   rebuildPages() {
     const keepTop = this.viewer.scrollTop;
     this.io.disconnect();
-    for (const el of this.els.values()) { el.task?.cancel?.(); el.baseTask?.cancel?.(); }
+    for (const el of this.els.values()) { el.task?.cancel?.(); el.baseTask?.cancel?.(); freeCanvas(el.canvas); freeCanvas(el.base); }
     this.baseLru = [];
     this.pagesEl.replaceChildren();
     this.els.clear();
@@ -304,7 +313,7 @@ export class Editor {
   }
 
   /** いま見えている範囲(ページ座標pt)を、少し余裕をつけて返す。ページ全体を一度に描けないほど拡大したときだけ使う */
-  visibleRegion(id, margin = 0.25) {
+  visibleRegion(id, margin = REGION_MARGIN) {
     const page = this.model.page(id);
     const el = this.els.get(id);
     const vr = this.viewer.getBoundingClientRect();
@@ -366,14 +375,20 @@ export class Editor {
       try {
         await task.promise;
       } catch (e) {
-        if (e?.name === "RenderingCancelledException") return;
+        if (e?.name === "RenderingCancelledException") return freeCanvas(tmp);
         console.warn("render error", e);
       }
-      if (token !== el.token) return;
+      if (token !== el.token) return freeCanvas(tmp);
     }
-    el.canvas.width = w;
-    el.canvas.height = h;
-    el.canvas.getContext("2d").drawImage(tmp, 0, 0);
+    // 描き上がった画像をそのまま表示に使い、前の画像はすぐ手放す。
+    // (以前は別の canvas に写していたため、拡大縮小のたびに数十MBの画像がゴミとして残った。
+    //  iPhone/iPad の Safari は canvas のメモリをなかなか回収しないので、拡大縮小を続けるとメモリが尽き、
+    //  Safari がページを読み込み直して、ファイルが開き直し1ページ目に戻っていた)
+    const old = el.canvas;
+    tmp.className = old.className;
+    old.replaceWith(tmp);
+    el.canvas = tmp;
+    freeCanvas(old);
     // 部分描画のときは、描いた範囲の位置・大きさに合わせる(%指定なので倍率が変わっても追従する)
     const st = el.canvas.style;
     if (partial) {
@@ -427,11 +442,12 @@ export class Editor {
       await task.promise;
     } catch (e) {
       if (e?.name !== "RenderingCancelledException") console.warn("render error", e);
-      return;
+      return freeCanvas(tmp);
     } finally {
       if (el.baseTask === task) el.baseTask = null;
     }
     this.setBaseFrom(el, page, tmp, s);
+    freeCanvas(tmp);
   }
   /** 最近見たページの下絵を残し、古いものから手放す(メモリを使いすぎない) */
   touchBase(id) {
@@ -443,7 +459,7 @@ export class Editor {
       const k = lru.findIndex((x) => !this.els.get(x)?.renderedScale); // 表示中のページの下絵は手放さない
       if (k < 0) break;
       const old = this.els.get(lru.splice(k, 1)[0]);
-      if (old) { old.baseTask?.cancel?.(); old.base.width = old.base.height = 1; old.baseScale = 0; }
+      if (old) { old.baseTask?.cancel?.(); freeCanvas(old.base); old.baseScale = 0; }
     }
   }
 
@@ -452,8 +468,7 @@ export class Editor {
     if (!el || !el.renderedScale) return;
     el.token++;
     el.task?.cancel?.();
-    el.canvas.width = 1;
-    el.canvas.height = 1;
+    freeCanvas(el.canvas);
     el.renderedScale = 0;
     el.region = null;
     delete el.wrap.dataset.rendered;
@@ -465,6 +480,7 @@ export class Editor {
     this.zoom = z;
     this.applyZoomToEls();
     this.emit("zoom", z);
+    this.emit("view");
     if (render) {
       clearTimeout(this._zt);
       this._zt = setTimeout(() => {
@@ -500,6 +516,39 @@ export class Editor {
     const w = Math.max(...this.model.pages.map((p) => p.w), 1);
     const avail = this.viewer.clientWidth - 32;
     this.setZoom(Math.max(0.25, Math.min(1.6, avail / w)));
+  }
+
+  /** いまの表示位置(画面の左上に見えているページ上の点と倍率)。読み込み直したあと同じ所に戻すために使う */
+  getView() {
+    const vr = this.viewer.getBoundingClientRect();
+    let best = null;
+    let bd = Infinity;
+    this.model.pages.forEach((p, i) => {
+      const el = this.els.get(p.id);
+      if (!el) return;
+      const r = el.wrap.getBoundingClientRect();
+      const d = vr.top < r.top ? r.top - vr.top : vr.top > r.bottom ? vr.top - r.bottom : 0;
+      if (d < bd) { bd = d; best = { i, p, r }; }
+    });
+    if (!best) return null;
+    const z = this.zoom;
+    return { page: best.i, pageId: best.p.id, x: (vr.left - best.r.left) / z, y: (vr.top - best.r.top) / z, zoom: z };
+  }
+  /** getView() で覚えた位置に戻す。ページが見つからなければ false */
+  setView(v) {
+    if (!v) return false;
+    const i = this.model.pages.findIndex((p) => p.id === v.pageId);
+    const page = this.model.pages[i >= 0 ? i : v.page];
+    const el = page && this.els.get(page.id);
+    if (!el || !(v.zoom > 0)) return false;
+    this.setZoom(v.zoom);
+    const vr = this.viewer.getBoundingClientRect();
+    const r = el.wrap.getBoundingClientRect();
+    this.viewer.scrollLeft += r.left + v.x * this.zoom - vr.left;
+    this.viewer.scrollTop += r.top + v.y * this.zoom - vr.top;
+    this.curPageId = page.id;
+    this.updateCurrentPage();
+    return true;
   }
 
   updateCurrentPage() {
