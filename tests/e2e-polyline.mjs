@@ -11,6 +11,14 @@ const last = async () => (await shapes(page)).at(-1);
 
 await tool(page, "polyline");
 check("ツールがポリラインになる", (await page.evaluate(() => window.__apdf.editor.tool)) === "polyline");
+// ツールを押したときの説明文は出さず、操作ボタン(完了・閉じる・取消)だけを出す
+const hintState = () => page.evaluate(() => { const h = document.querySelector("#toolHint"); return { shown: !h.hidden, text: h.querySelector("span")?.textContent || "", btns: [...h.querySelectorAll("button")].map((b) => b.textContent) }; });
+let hs = await hintState();
+check("ポリライン: 説明文は出ず、ボタンだけ出る", hs.shown && !hs.text && hs.btns.join(",") === "完了,閉じる,取消", JSON.stringify(hs));
+await tool(page, "pen");
+hs = await hintState();
+check("ペン: 説明は出ない", !hs.shown, JSON.stringify(hs));
+await tool(page, "polyline");
 
 // ① 開いたまま確定(完了)
 for (const p of [[100, 100], [180, 160], [260, 100], [340, 160]]) await click(page, 0, p);
