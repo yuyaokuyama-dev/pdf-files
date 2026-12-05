@@ -547,8 +547,8 @@ async function modifyCommand(name) {
 
 function showHint(text, ms = 4200, actions = []) {
   const h = $("#toolHint");
-  if (!text) return void (h.hidden = true);
-  h.innerHTML = `<span>${esc(text)}</span>`;
+  if (!text && !actions.length) return void (h.hidden = true);
+  h.innerHTML = text ? `<span>${esc(text)}</span>` : "";
   for (const a of actions) {
     const b = document.createElement("button");
     b.className = "btn" + (a.primary ? " primary" : "");
@@ -567,17 +567,18 @@ function wireEditorEvents() {
     // 作成直後の調整中は、戻り先のツールを光らせたままにする
     highlightTools();
     $("#btnLayers")?.classList.toggle("on", !!S.layerPanel?.open);
-    const def = TOOLS.find((x) => x.id === t);
-    if (ed.returnTool) showHint(`色や太さなどを調整できます。何もない所をタップすると確定して「${TOOLS.find((x) => x.id === ed.returnTool)?.label || ""}」に戻ります`, 3800);
-    else if (t === "polygon") showHint(def.hint, 0, [{ label: "完了", primary: true, onClick: () => ed.finishPolygon() }, { label: "取消", onClick: () => ed.cancelPolygon() }]);
-    else if (t === "polyline") showHint(def.hint, 0, polylineButtons());
-    else showHint(def?.hint && compactProps() && S.props?.context() ? `${def.hint}(もう一度押すと色や太さなどの設定)` : def?.hint || "", 3800);
+    // ツールを押したときの説明文は出さない(使い方は取扱説明書へ)。多角形・ポリラインは操作に必要な「完了」などのボタンだけ出す
+    if (ed.returnTool) showHint("");
+    else if (t === "polygon") showHint("", 0, polygonButtons());
+    else if (t === "polyline") showHint("", 0, polylineButtons());
+    else showHint("");
   });
+  const polygonButtons = () => [{ label: "完了", primary: true, onClick: () => ed.finishPolygon() }, { label: "取消", onClick: () => ed.cancelPolygon() }];
   const polylineButtons = () => [{ label: "完了", primary: true, onClick: () => ed.finishPolygon() }, { label: "閉じる", onClick: () => ed.finishPolygon(true) }, { label: "取消", onClick: () => ed.cancelPolygon() }];
   ed.on("polygon-state", (n) => {
-    if (ed.tool === "polyline" && n === 0) return showHint(TOOLS.find((x) => x.id === "polyline").hint, 0, polylineButtons());
+    if (ed.tool === "polyline" && n === 0) return showHint("", 0, polylineButtons());
     if (ed.tool !== "polygon") return;
-    if (n === 0) showHint(TOOLS.find((x) => x.id === "polygon").hint, 0, [{ label: "完了", primary: true, onClick: () => ed.finishPolygon() }, { label: "取消", onClick: () => ed.cancelPolygon() }]);
+    if (n === 0) showHint("", 0, polygonButtons());
   });
   ed.on("zoom", (z) => ($("#btnZoomFit").textContent = `${Math.round(z * 100)}%`));
   ed.on("toast", (o) => toast(o.text, o));
