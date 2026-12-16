@@ -284,7 +284,7 @@ export class DrawAid {
     const el = this.ed.els.get(pd.pageId);
     const g = this.geometry();
     el.draft.replaceChildren();
-    const sh = { id: "draft", type: g.tool, pts: g.pts, style: { ...this.ed.style }, ...(g.tool === "arrow" ? { headSize: this.ed.arrowSize } : {}) };
+    const sh = { id: "draft", type: g.tool, pts: g.pts, style: { ...this.ed.styleFor(g.tool) }, ...(g.tool === "arrow" ? { headSize: this.ed.arrowSize } : {}) };
     this.ed.renderDraft(sh, el.draft);
     this.drawMark(el.draft, pd.mark);
     const page = this.ed.model.page(pd.pageId);

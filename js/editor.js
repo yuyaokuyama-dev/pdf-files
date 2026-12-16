@@ -57,6 +57,19 @@ const COMMAND_SHORTCUTS = new Set(["trim", "extend", "break", "stretch", "dimrad
 const SNAP_HOVER_TOOLS = new Set(["line", "arrow", "rect", "ellipse", "arc", "polygon", "polyline", "cloud", "leader", "dim", "calib", "measure"]);
 export const isSelectTool = (t) => SELECT_TOOLS.has(t);
 
+/** 線・図形の設定の初期値 */
+export const STYLE_DEFAULT = Object.freeze({ color: "#e11d48", width: 1, fill: "none", fillOpacity: 0.25, dash: false, opacity: 1 });
+/** 設定を別々に覚える単位(ツール/図形の種類)。寸法系はまとめて dim */
+export const STYLE_KEYS = new Set(["pen", "line", "arrow", "rect", "ellipse", "arc", "polygon", "polyline", "cloud", "leader", "dim", "measure"]);
+/** ツール名・図形の種類 → 設定のキー。線の設定を持たないもの(選択・文字・消しゴムなど)は null */
+export function styleKeyOf(t) {
+  if (!t) return null;
+  if (STYLE_KEYS.has(t)) return t;
+  if (t === "calib" || t === "dimang" || t.startsWith("dim")) return "dim";
+  if (t === "circle") return "ellipse";
+  return null;
+}
+
 const sv = (name, attrs = {}) => {
   const e = document.createElementNS(NS, name);
   for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
@@ -100,7 +113,10 @@ export class Editor {
     this.els = new Map();
     this.handlers = {};
     this.tool = "select";
-    this.style = { color: "#e11d48", width: 1, fill: "none", fillOpacity: 0.25, dash: false, opacity: 1 };
+    // 線・図形の初期設定(色・太さ・塗りなど)はツールごとに別々に覚える(ペンを赤にしても四角は変わらない)
+    this.baseStyle = { ...STYLE_DEFAULT }; // まだ設定していないツールの初期値
+    this.styles = {}; // ツール(図形の種類)ごとの設定 { pen: {...}, rect: {...}, ... }
+    this.lastStyleKey = "line"; // 選択ツール中などツールが決まらないときに使う設定
     this.textStyle = { size: 18, font: "gothic", bold: false, color: "#111827" };
     this.cloudPitch = 18;
     this.dimSize = 12;
@@ -635,7 +651,17 @@ export class Editor {
   /* =========================================================
    * ツール
    * ======================================================= */
+  /** 今のツールの線・図形の初期設定(ツールごとに別) */
+  get style() {
+    return this.styleFor(this.returnTool || this.tool);
+  }
+  /** ツール名または図形の種類に対応する初期設定(無ければ作る) */
+  styleFor(toolOrType) {
+    const k = styleKeyOf(toolOrType) || this.lastStyleKey;
+    return (this.styles[k] ||= { ...this.baseStyle });
+  }
   setTool(t) {
+    if (styleKeyOf(t)) this.lastStyleKey = styleKeyOf(t);
     if (this.poly && t !== "polygon" && t !== "polyline") this.cancelPolygon();
     if (t !== "arc") this.cancelArc3();
     this.aid.cancelPending();
@@ -1127,7 +1153,7 @@ export class Editor {
   draftShape() {
     const g = this.g;
     if (!g) return null;
-    const style = { ...this.style };
+    const style = { ...this.styleFor(g.tool) };
     const base = { id: "draft", style };
     switch (g.tool) {
       case "pen":
@@ -1271,7 +1297,7 @@ export class Editor {
   /** canvas の下書き層を作る(破線のペンなど canvas で同じに描けないときは null → SVG で描く) */
   makeCanvasDraft(g, el) {
     const page = this.model.page(g.pageId);
-    const st = this.style;
+    const st = this.styleFor(g.tool);
     if (!page || st.dash) return null;
     const v = this.visibleRegion(g.pageId, 0.05) || { x: 0, y: 0, x1: page.w, y1: page.h };
     try {
@@ -1311,7 +1337,7 @@ export class Editor {
 
   /** 線・矢印・四角・円を点から作る(ドラッグでも数値入力でも共通) */
   createLinear(tool, pageId, pts) {
-    const base = { type: tool, pts, style: { ...this.style } };
+    const base = { type: tool, pts, style: { ...this.styleFor(tool) } };
     if (tool === "arrow") base.headSize = this.arrowSize;
     return this.addAndSelect(pageId, base);
   }
@@ -1390,7 +1416,7 @@ export class Editor {
         const place = this.dimPlacement(g.p0, p1);
         this.emit("dim-request", {
           pageId,
-          create: (text) => this.addAndSelect(pageId, { type: "dim", pts: [g.p0, p1], ...place, size: this.dimSize, endStyle: this.dimEnd.style, endSize: this.dimEnd.size, text, style: { ...this.style, width: Math.min(this.style.width, 2) } }),
+          create: (text) => this.addAndSelect(pageId, { type: "dim", pts: [g.p0, p1], ...place, size: this.dimSize, endStyle: this.dimEnd.style, endSize: this.dimEnd.size, text, style: this.dimStyle() }),
           length: dimLength({ pts: [g.p0, p1], dimAngle: place.dimAngle }),
           scale: page.scale,
         });
@@ -2218,12 +2244,19 @@ export class Editor {
     this.renderSelection();
     if (!same) this.emit("selection", sel);
   }
+  /** 寸法線の設定(寸法ツールの設定。線は太くしすぎない) */
+  dimStyle() {
+    const st = this.styleFor("dim");
+    return { ...st, width: Math.min(st.width, 2) };
+  }
   /* ---- 初期設定(新しく作る図形の既定値。端末に保存) ---- */
   loadDefaults() {
     try {
       const d = JSON.parse(localStorage.getItem("apdf_defaults_v1") || "null");
       if (!d) return;
-      Object.assign(this.style, d.style || {});
+      Object.assign(this.baseStyle, d.style || {}); // 旧版(全ツール共通)の設定は、各ツールの初期値として引き継ぐ
+      if (d.styles && typeof d.styles === "object") for (const [k, v] of Object.entries(d.styles)) if (STYLE_KEYS.has(k) && v && typeof v === "object") this.styles[k] = { ...this.baseStyle, ...v };
+      if (STYLE_KEYS.has(d.lastStyleKey)) this.lastStyleKey = d.lastStyleKey;
       Object.assign(this.textStyle, d.textStyle || {});
       if (d.dimSize) this.dimSize = d.dimSize;
       if (d.measureWidth) this.measureWidth = d.measureWidth;
@@ -2241,7 +2274,7 @@ export class Editor {
   }
   saveDefaults() {
     try {
-      localStorage.setItem("apdf_defaults_v1", JSON.stringify({ style: this.style, textStyle: this.textStyle, dimSize: this.dimSize, measureWidth: this.measureWidth, dimEnd: this.dimEnd, dimFree: this.dimFree, cloudPitch: this.cloudPitch, arrowSize: this.arrowSize, leader: this.leader, arc: this.arc, eraser: this.eraser, modes: this.modes }));
+      localStorage.setItem("apdf_defaults_v1", JSON.stringify({ style: this.baseStyle, styles: this.styles, lastStyleKey: this.lastStyleKey, textStyle: this.textStyle, dimSize: this.dimSize, measureWidth: this.measureWidth, dimEnd: this.dimEnd, dimFree: this.dimFree, cloudPitch: this.cloudPitch, arrowSize: this.arrowSize, leader: this.leader, arc: this.arc, eraser: this.eraser, modes: this.modes }));
     } catch {
       /* 保存できなくてもこのセッションでは有効 */
     }
@@ -2277,7 +2310,10 @@ export class Editor {
   /** 選択中の図形の線・色・文字の設定を、新規作成時の初期設定にする */
   setDefaultsFrom(sh) {
     const st = sh.style || {};
-    if (sh.type !== "text") for (const k of ["color", "width", "fill", "fillOpacity", "fillStyle", "hatchAngle", "hatchGap", "hatchWidth", "dash", "opacity"]) if (st[k] !== undefined) this.style[k] = st[k];
+    if (sh.type !== "text") {
+      const ds = this.styleFor(sh.type); // その図形の種類の設定だけを変える
+      for (const k of ["color", "width", "fill", "fillOpacity", "fillStyle", "hatchAngle", "hatchGap", "hatchWidth", "dash", "opacity"]) if (st[k] !== undefined) ds[k] = st[k];
+    }
     if (sh.type === "text") Object.assign(this.textStyle, { size: sh.size, font: sh.font || "gothic", bold: !!sh.bold, color: sh.color || st.color });
     if (sh.type === "dim" || sh.type === "dimang" || sh.type === "measure") {
       this.dimSize = sh.size;
@@ -2633,7 +2669,7 @@ export class Editor {
           this.emit("cmd", { text: c.prompts[0] });
           return this.emit("toast", { text: "角度が作れません。頂点と別の2点をタップしてください" });
         }
-        const sh = this.addAndSelect(pageId, { type: "dimang", pts: [v, a, b], r, size: this.dimSize, endStyle: this.dimEnd.style, endSize: this.dimEnd.size, style: { ...this.style, width: Math.min(this.style.width, 2) } });
+        const sh = this.addAndSelect(pageId, { type: "dimang", pts: [v, a, b], r, size: this.dimSize, endStyle: this.dimEnd.style, endSize: this.dimEnd.size, style: this.dimStyle() });
         this.cancelCommand();
         return sh;
       }
@@ -2751,7 +2787,7 @@ export class Editor {
     const sc = page?.scale;
     const size = this.dimSize;
     const items = chainDims(pts, name === "dimpara" ? "parallel" : "series", 24, size);
-    const base = { type: "dim", size, endStyle: this.dimEnd.style, endSize: this.dimEnd.size, style: { ...this.style, width: Math.min(this.style.width, 2) } };
+    const base = { type: "dim", size, endStyle: this.dimEnd.style, endSize: this.dimEnd.size, style: this.dimStyle() };
     const ids = [];
     this.model.mutate(() => {
       for (const it of items) {
@@ -2801,7 +2837,7 @@ export class Editor {
     this.cancelCommand();
     this.emit("dim-request", {
       pageId,
-      create: (text) => this.addAndSelect(pageId, { type: "dim", pts, off: 0, size: this.dimSize, endStyle: this.dimEnd.style, endSize: this.dimEnd.size, one: kind === "radius", noExt: true, text: text ? (kind === "radius" ? "R" : "⌀") + text : text, style: { ...this.style, width: Math.min(this.style.width, 2) } }),
+      create: (text) => this.addAndSelect(pageId, { type: "dim", pts, off: 0, size: this.dimSize, endStyle: this.dimEnd.style, endSize: this.dimEnd.size, one: kind === "radius", noExt: true, text: text ? (kind === "radius" ? "R" : "⌀") + text : text, style: this.dimStyle() }),
       length: dist(pts[0], pts[1]),
       scale: page.scale,
     });
