@@ -259,10 +259,12 @@ export class Props {
         case "color":
           if (ctx.type === "text") ed.textStyle.color = value;
           else ed.style.color = value;
+          ed.saveDefaults();
           break;
         case "width":
           if (ctx.type === "measure") ed.measureWidth = value;
           else ed.style.width = value;
+          ed.saveDefaults();
           break;
         case "fill":
         case "fillOpacity":
@@ -272,7 +274,8 @@ export class Props {
         case "hatchWidth":
         case "dash":
         case "opacity":
-          ed.style[key] = value;
+          ed.style[key] = value; // 今のツールの設定だけを変える(他のツールはそのまま)
+          ed.saveDefaults();
           break;
         case "size":
           if (ctx.type === "dim" || ctx.type === "dimang" || ctx.type === "measure") ed.dimSize = value;
@@ -554,7 +557,7 @@ export class Props {
       case "set-default":
         if (ctx.sel) {
           ed.setDefaultsFrom(ctx.shape);
-          this.toast("この設定を、新しく作る線・図形・文字の初期設定にしました");
+          this.toast("この設定を、同じ種類の図形を新しく作るときの初期設定にしました");
         }
         break;
       case "rot90":
