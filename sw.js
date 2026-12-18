@@ -1,5 +1,5 @@
 // Service Worker: アプリ本体を端末に保存し、オフラインでも全機能を使えるようにする。
-const VERSION = "v1.53.0";
+const VERSION = "v1.54.0";
 const CORE = `apdf-core-${VERSION}`;
 const RUNTIME = `apdf-runtime-${VERSION}`;
 
@@ -12,7 +12,7 @@ const CORE_FILES = [
   "css/app.css",
   "js/account.js", "js/app.js", "js/auth.js", "js/editor.js", "js/penlatency.js", "js/bootguard.js", "js/keypad.js", "js/panmargin.js", "js/hatch.js", "js/export.js", "js/print.js", "js/geometry.js", "js/modify.js", "js/dimx.js", "js/dxf.js", "js/pdfvec.js", "js/toolbar.js", "js/shortcuts.js", "js/leader.js", "js/google.js", "js/drivebrowse.js", "js/filekey.js",
   "js/icons.js", "js/layerpanel.js", "js/layers.js", "js/model.js", "js/pad.js", "js/props.js", "js/raster.js", "js/select.js", "js/snap.js", "js/drawaid.js", "js/editdata.js", "js/version.js", "js/render.js",
-  "js/store.js", "js/tabs.js", "js/thumbs.js", "js/ui.js",
+  "js/store.js", "js/history.js", "js/tabs.js", "js/thumbs.js", "js/ui.js",
   "vendor/pdf.min.mjs", "vendor/pdf.worker.min.mjs", "vendor/pdf-lib.esm.min.js",
   "icons/logo.svg", "icons/icon-192.png",
   "favicon.ico", "icons/files-favicon-32.png", "icons/files-apple-touch-icon.png", "icons/files-icon-192.png", "icons/files-icon-256.png",
