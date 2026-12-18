@@ -2,6 +2,7 @@
 import * as pdfjs from "../vendor/pdf.min.mjs";
 import * as auth from "./account.js";
 import { openStore, uid } from "./store.js";
+import { historyToPrune, HISTORY_LIMIT } from "./history.js";
 import { DocModel, A4 } from "./model.js";
 import { Editor } from "./editor.js";
 import { Thumbs } from "./thumbs.js";
@@ -45,7 +46,7 @@ const PDF_OPTS = {
 // 読み→書きが重なると取りこぼすので、順番に1件ずつ実行する
 let docsQueue = Promise.resolve();
 const serial = (fn) => (docsQueue = docsQueue.then(fn, fn));
-const S = { user: null, store: null, model: null, editor: null, thumbs: null, props: null, settings: { level: "small", palm: false, notify: false, sticky: true, uiSize: "auto" }, savedSrc: new Set(), openDocs: [], deferredInstall: null,
+const S = { user: null, store: null, model: null, editor: null, thumbs: null, props: null, settings: { level: "small", palm: false, notify: false, sticky: true, uiSize: "auto" }, savedSrc: new Set(), inHistory: new Set(), openDocs: [], deferredInstall: null,
   // タブ(このウィンドウで開いているファイル)と、別ウィンドウで開いた場合の対象ファイル
   tabs: [], tabNames: new Map(), editedIds: new Set(), tabBar: null, win: null, winId: uid(), popupDoc: new URLSearchParams(location.search).get("doc") };
 window.__apdf = S; // 動作確認用
@@ -304,6 +305,8 @@ async function enterApp(user) {
     });
     await S.store.setSetting("lastProject", null);
   }
+  if (!S.popupDoc) await pruneHistory();
+  S.historyReady = true; // 動作確認用: 起動時の片づけ(開いているファイル・履歴の整理)が終わった
   // 別ウィンドウ(タブを外へドラッグ)ならそのファイルだけ、再読み込みなら前回の続きを開く
   const opened = S.tabs; // 待っている間に開いたファイル
   S.tabs = S.popupDoc ? [] : S.openDocs.filter((id) => S.tabNames.has(id) && !elsewhere(id));
@@ -1009,13 +1012,38 @@ async function saveOriginal(id) {
 /** 保存状態などを、表示中ならモデルに、閉じているファイルなら端末内の保存データに書き込む */
 async function patchProjectMeta(m, patch) {
   Object.assign(m.meta, patch);
-  if (m === S.model) return saveProjectNow();
-  const pr = await S.store.get("projects", m.meta.projectId);
-  if (pr) await S.store.put("projects", { ...pr, meta: { ...pr.meta, ...patch } });
-  const r = await S.store.get("recents", m.meta.projectId);
-  if (r) await S.store.put("recents", { ...r, ...patch });
-  if ("edited" in patch) markEdited(m.meta.projectId, !!patch.edited);
+  if (m === S.model) await saveProjectNow();
+  else {
+    const pr = await S.store.get("projects", m.meta.projectId);
+    if (pr) await S.store.put("projects", { ...pr, meta: { ...pr.meta, ...patch } });
+    const r = await S.store.get("recents", m.meta.projectId);
+    if (r) await S.store.put("recents", { ...r, ...patch });
+    if ("edited" in patch) markEdited(m.meta.projectId, !!patch.edited);
+  }
+  if (patch.unsaved === false) await pruneHistory(); // 保存済みが1件増えたので、上限を超えた古い履歴を消す
 }
+/** 履歴の件数を整理する: 保存済みは新しい順に30件まで残して古いものから消す。未保存・開いているファイルは消さない(history.js) */
+let pruning = Promise.resolve();
+function pruneHistory() {
+  pruning = pruning.then(pruneHistoryNow); // 重なって呼ばれても1回ずつ順に
+  return pruning;
+}
+async function pruneHistoryNow() {
+  if (!S.store) return;
+  try {
+    const openDocs = (await S.store.getSetting("openDocs", [])) || [];
+    const keep = [...openDocs, ...S.tabs];
+    if (S.model?.pages.length) keep.push(S.model.meta.projectId);
+    const ids = historyToPrune(await S.store.getAll("recents"), { keep }).filter((id) => !S.win?.heldElsewhere(id));
+    for (const id of ids) {
+      await deleteProjectData(id);
+      S.tabNames.delete(id);
+    }
+  } catch (e) {
+    console.warn("prune history failed", e);
+  }
+}
+S.pruneHistory = pruneHistory; // 動作確認用
 
 /** タブを外へドラッグ → このウィンドウから外して、別ウィンドウで開く */
 async function popOutDoc(id) {
@@ -1149,6 +1177,11 @@ async function saveProjectNow() {
     await S.store.put("recents", { id: m.meta.projectId, name: m.meta.name, driveId: m.meta.driveId, updatedAt: Date.now(), pages: m.pages.length, thumb,
       fileKey: m.meta.fileKey || null, fileHandle: m.meta.fileHandle || null, unsaved: !!m.meta.unsaved, edited: !!m.meta.edited });
     markEdited(m.meta.projectId, !!m.meta.edited);
+    // 履歴に新しく加わったときは、上限を超えた古い履歴を消す(描いている間の自動保存では毎回は調べない)
+    if (!S.inHistory.has(m.meta.projectId)) {
+      S.inHistory.add(m.meta.projectId);
+      if (!m.meta.unsaved) pruneHistory();
+    }
     S.tabNames.set(m.meta.projectId, m.meta.name);
     if (!S.popupDoc) await S.store.setSetting("lastProject", m.meta.projectId); // 別ウィンドウは「前回の続き」を書き換えない
   } catch (e) {
@@ -3053,11 +3086,12 @@ async function openHistory() {
   const localHtml = recents.length
     ? recents.map((r) => `<div class="item"><img src="${r.thumb || "icons/icon-192.png"}" alt=""><div class="meta"><div class="name-row"><div class="name">${esc(r.name)}${state(r)}</div>${saveBtn(r)}</div><div class="sub">${fmtDate(r.updatedAt)} ・ ${r.pages}ページ${r.unsaved ? ' ・ <b class="unsaved">未保存(端末内に一時保存中)</b>' : r.driveId ? " ・ Drive保存済み" : " ・ 保存済み"}</div><div class="item-btns"><button class="btn" data-open="${r.id}">開く</button><button class="btn danger icon" data-del="${r.id}" aria-label="削除">${icon("trash", 18)}</button></div></div></div>`).join("")
     : '<p class="note">履歴はまだありません。</p>';
+  const limitNote = `<p class="note">保存済みのファイルは新しい${HISTORY_LIMIT}件まで残ります。未保存のファイルは保存するまで消えません。</p>`;
   await dialog({
     title: "履歴",
     width: "min(640px, 96vw)",
     body: `<div class="seg"><button type="button" class="on" data-tab="local">この端末(オフラインでも開けます)</button><button type="button" data-tab="drive">Googleドライブ</button></div>
-      <div id="hLocal" class="list">${localHtml}</div>
+      <div id="hLocal" class="list">${localHtml}${limitNote}</div>
       <div id="hDrive" class="list" hidden><button class="btn" id="hLoad">${icon("drive", 18)}Googleドライブの一覧を読み込む</button><p class="note">このアプリで開いた・保存したPDFが表示されます(別の端末で保存したものも含む)。</p></div>`,
     buttons: [{ label: "閉じる", value: true, primary: true }],
     onOpen: (d, close) => {
