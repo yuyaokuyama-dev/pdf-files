@@ -5,6 +5,7 @@ const env = await launch();
 const { page, errors } = env;
 await page.goto(env.base);
 await register(page, "histlimit01");
+await page.waitForFunction(() => window.__apdf.historyReady === true); // 起動時の片づけが終わってから試す
 const res = await page.evaluate(async () => {
   const S = window.__apdf;
   const put = async (id, t, unsaved) => {
@@ -29,9 +30,9 @@ check("消した履歴の端末内データ(PDF本体・注釈)も消える", !r
 
 // ファイルを開いて履歴に加わると、上限を超えた古いものが消える
 await openPdf(page, "tests/fixtures/sample.pdf");
-await page.waitForFunction(async () => !(await window.__apdf.store.get("recents", "s4")), null, { timeout: 10000 }).catch(() => {});
+await page.waitForFunction(async () => !(await window.__apdf.store.get("recents", "s4")) && (await window.__apdf.store.getAll("recents")).length === 71, null, { timeout: 20000 }).catch(() => {});
 const after = await page.evaluate(async () => (await window.__apdf.store.getAll("recents")).map((r) => r.id));
-check("新しく開くと、保存済みの一番古いものが消える", !after.includes("s4") && after.includes("s5") && after.includes("s1") && after.length === 71, String(after.length));
+check("新しく開くと、保存済みの一番古いものが消える", !after.includes("s4") && after.includes("s5") && after.includes("s1") && after.length === 71, String(after.length) + " missing:" + ["s1", ...Array.from({ length: 29 }, (_, i) => "s" + (i + 5))].filter((x) => !after.includes(x)).join(",") + " new:" + after.filter((x) => !/^[su]\d+$/.test(x)).join(","));
 
 // 履歴の画面に上限の説明が出る
 await page.evaluate(() => document.querySelector("#emptyHistory").click());
