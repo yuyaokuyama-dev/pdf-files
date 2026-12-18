@@ -47,7 +47,7 @@ let docsQueue = Promise.resolve();
 const serial = (fn) => (docsQueue = docsQueue.then(fn, fn));
 const S = { user: null, store: null, model: null, editor: null, thumbs: null, props: null, settings: { level: "small", palm: false, notify: false, sticky: true, uiSize: "auto" }, savedSrc: new Set(), openDocs: [], deferredInstall: null,
   // タブ(このウィンドウで開いているファイル)と、別ウィンドウで開いた場合の対象ファイル
-  tabs: [], tabNames: new Map(), tabBar: null, win: null, winId: uid(), popupDoc: new URLSearchParams(location.search).get("doc") };
+  tabs: [], tabNames: new Map(), editedIds: new Set(), tabBar: null, win: null, winId: uid(), popupDoc: new URLSearchParams(location.search).get("doc") };
 window.__apdf = S; // 動作確認用
 // 落ちてすぐ読み込み直し、が続いていないか(bootguard.js)。続いていたら控えめに開く
 S.boot = startBootGuard();
@@ -78,6 +78,11 @@ const getPdfPage = async (page) => {
 /* =========================================================
  * 起動・認証
  * ======================================================= */
+/** アプリ側から読み込み直す(更新・ログアウトなど)。編集は端末内に保存済みなので、ブラウザの「離れますか?」は出さない */
+function reloadApp() {
+  S.leaving = true;
+  location.reload();
+}
 async function boot() {
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("sw.js").catch((e) => console.warn("SW", e));
@@ -86,7 +91,7 @@ async function boot() {
     navigator.serviceWorker.addEventListener("controllerchange", () => {
       if (!hadController || !$("#toolHint")) return;
       showHint("新しいバージョンが届きました。再読み込みすると反映されます", 0, [
-        { label: "再読み込み", primary: true, onClick: async () => { try { await saveProjectNow(); } catch {} location.reload(); } },
+        { label: "再読み込み", primary: true, onClick: async () => { try { await saveProjectNow(); } catch {} reloadApp(); } },
         { label: "あとで", onClick: () => showHint("") },
       ]);
     });
@@ -105,7 +110,7 @@ async function boot() {
       if (!ok) {
         auth.logout();
         alert("ログインの有効期限が切れました。もう一度ログインしてください。");
-        location.reload();
+        reloadApp();
       }
     });
   } else showAuth();
@@ -279,7 +284,10 @@ async function enterApp(user) {
   });
   applyUiSize();
   S.openDocs = (await S.store.getSetting("openDocs", [])) || [];
-  for (const r of await S.store.getAll("recents")) S.tabNames.set(r.id, r.name);
+  for (const r of await S.store.getAll("recents")) {
+    S.tabNames.set(r.id, r.name);
+    if (r.edited) S.editedIds.add(r.id);
+  }
   G.preloadGoogle();
   S.win = createWindowSync({ user, winId: S.winId, getIds: () => S.tabs, onRemoteChange: remoteWindowChange, onFocusRequest: () => window.focus(), onRequest: remoteRequest });
   await S.win.ready;
@@ -425,6 +433,11 @@ function initUI() {
   wireNetwork();
   $("#viewer").addEventListener("pointerdown", panStart);
   window.addEventListener("pagehide", () => { saveView(); saveProjectNow(); });
+  window.addEventListener("beforeunload", (e) => {
+    if (S.leaving || S.popupDoc || !hasEditedOpen()) return; // 別ウィンドウを閉じるとファイルは元のウィンドウに戻るので聞かない
+    e.preventDefault();
+    e.returnValue = ""; // 古いブラウザ向け
+  });
   document.addEventListener("visibilitychange", () => document.hidden && (saveView(), saveProjectNow()));
 }
 
@@ -769,6 +782,8 @@ function setDoc(model, { fit = true } = {}) {
   }
   model.onChange(() => {
     model.meta.unsaved = true; // 元のファイルにまだ保存していない(端末内には自動保存される)
+    model.meta.edited = true; // 書き込み(編集)があった。閉じるときに保存するか確認する
+    S.editedIds.add(model.meta.projectId);
     updateUndoRedo();
     scheduleSave();
     // ページ一覧の縮小画は、ペンで続けて書いている間は毎画描き直さず、手が止まってからまとめて更新する
@@ -850,8 +865,46 @@ async function showNeighbor(id) {
   if (!opened) setDoc(new DocModel());
   if (!S.popupDoc) S.store.setSetting("lastProject", opened ? next : null);
 }
+/* ---------- 閉じるときの保存確認 ----------
+ * 書き込み(編集)をして元のファイルに保存していないときだけ「保存しますか?」と聞く。
+ * 書き込みが無ければ聞かずにそのまま閉じる。保存しないで閉じても、編集データは端末内に残り「履歴から開く」から開ける */
+function markEdited(id, on) {
+  if (on) S.editedIds.add(id);
+  else S.editedIds.delete(id);
+}
+const isEdited = (id) => (id === S.model.meta.projectId && S.model.pages.length ? !!S.model.meta.edited : S.editedIds.has(id));
+/** "save" | "discard" | null(キャンセル) */
+function askSaveBeforeClose(name) {
+  return dialog({
+    title: "保存しますか?",
+    body: `<p>「${esc(name)}」は編集後、まだ保存していません。<br>閉じる前に保存しますか?</p><p class="note">「保存しないで閉じる」を選んでも、編集内容は端末内に残り「履歴から開く」から開けます。</p>`,
+    buttons: [
+      { label: "キャンセル", value: null },
+      { label: "保存しないで閉じる", value: "discard", id: "closeDiscard" },
+      { label: "保存", value: "save", primary: true, id: "closeSave" },
+    ],
+  });
+}
+/** 閉じてよければ true。編集があれば保存するか確認し、「保存」なら保存できたときだけ閉じる */
+async function confirmClose(id) {
+  if (!isEdited(id)) return true;
+  if (S.win?.heldElsewhere(id)) return true; // 別のウィンドウで開いているものは、そちらで確認する
+  const name = id === S.model.meta.projectId ? S.model.meta.name : S.tabNames.get(id) || "このファイル";
+  const ans = await askSaveBeforeClose(name);
+  if (ans === "save") return saveOriginal(id);
+  return ans === "discard";
+}
+// ブラウザのタブ・ウィンドウを閉じる/アプリを終了するとき: ブラウザの決まった確認(文言は変えられない)を出す
+function hasEditedOpen() {
+  if (S.model?.pages.length && S.model.meta.edited) return true;
+  return S.tabs.some((id) => S.editedIds.has(id) && !S.win?.heldElsewhere(id));
+}
+
 /** タブの×: 端末内の編集データは残したまま閉じる(履歴からまた開ける) */
 async function closeTab(id) {
+  if (id === S.model.meta.projectId) await saveProjectNow();
+  if (!(await confirmClose(id))) return;
+  if (!S.tabs.includes(id) && id !== S.model.meta.projectId) return; // 確認中に閉じられていた
   if (id === S.model.meta.projectId) {
     await saveProjectNow();
     await showNeighbor(id);
@@ -860,6 +913,15 @@ async function closeTab(id) {
 }
 /** すべて閉じる: タブも含めて全て閉じる。編集データは端末内に残り「履歴から開く」から開ける */
 async function closeAll() {
+  await saveProjectNow();
+  // 書き込みのあるファイルを1つずつ確認する(どれかでキャンセルしたら閉じない)
+  for (const id of [...new Set([...S.tabs, ...(S.model.pages.length ? [S.model.meta.projectId] : [])])]) {
+    if (!isEdited(id)) continue;
+    if (id !== S.model.meta.projectId && S.tabs.includes(id)) {
+      try { await switchDoc(id); } catch {} // どのファイルのことか分かるよう、表示してから聞く
+    }
+    if (!(await confirmClose(id))) return;
+  }
   await saveProjectNow();
   const ids = [...new Set([...S.tabs, ...(S.model.pages.length ? [S.model.meta.projectId] : [])])];
   S.tabs = [];
@@ -921,7 +983,7 @@ async function saveOriginal(id) {
     if (!m) throw new Error("この端末に編集データがありません");
     if (m === S.model) S.editor.finishTextEdit?.();
     const res = await exportPdf(m, { level: "standard", embedEdit: true, editImages: !!S.settings.editImages, onProgress: (p, msg) => b.update(p, msg) });
-    const patch = { unsaved: false };
+    const patch = { unsaved: false, edited: false };
     if (how === "handle" || how === "saveas") {
       await writeToHandle(handle, res.bytes);
       patch.fileHandle = handle; // 別の場所に保存した場合は、次からそこに上書きする
@@ -952,6 +1014,7 @@ async function patchProjectMeta(m, patch) {
   if (pr) await S.store.put("projects", { ...pr, meta: { ...pr.meta, ...patch } });
   const r = await S.store.get("recents", m.meta.projectId);
   if (r) await S.store.put("recents", { ...r, ...patch });
+  if ("edited" in patch) markEdited(m.meta.projectId, !!patch.edited);
 }
 
 /** タブを外へドラッグ → このウィンドウから外して、別ウィンドウで開く */
@@ -1084,7 +1147,8 @@ async function saveProjectNow() {
     data.sources = data.sources.map((s) => ({ id: s.id, name: s.name }));
     await S.store.put("projects", data);
     await S.store.put("recents", { id: m.meta.projectId, name: m.meta.name, driveId: m.meta.driveId, updatedAt: Date.now(), pages: m.pages.length, thumb,
-      fileKey: m.meta.fileKey || null, fileHandle: m.meta.fileHandle || null, unsaved: !!m.meta.unsaved });
+      fileKey: m.meta.fileKey || null, fileHandle: m.meta.fileHandle || null, unsaved: !!m.meta.unsaved, edited: !!m.meta.edited });
+    markEdited(m.meta.projectId, !!m.meta.edited);
     S.tabNames.set(m.meta.projectId, m.meta.name);
     if (!S.popupDoc) await S.store.setSetting("lastProject", m.meta.projectId); // 別ウィンドウは「前回の続き」を書き換えない
   } catch (e) {
@@ -1491,7 +1555,7 @@ function userMenu(anchor) {
     { label: "ログアウト", icon: "logout", onClick: async () => {
       await saveProjectNow();
       auth.logout();
-      location.reload();
+      reloadApp();
     } },
   ], { align: "right" });
 }
@@ -2229,6 +2293,7 @@ async function downloadPdf() {
   }
   if (ok) {
     S.model.meta.unsaved = false;
+    S.model.meta.edited = false;
     await saveProjectNow();
     toast(`${target?.name || o.name}(${fmtBytes(res.bytes.length)})を保存しました`);
   }
@@ -2591,6 +2656,7 @@ async function saveAs() {
     m.meta.driveId = null; // 次の上書きはこのファイルへ
   }
   m.meta.unsaved = false;
+  m.meta.edited = false;
   updateEmpty();
   await saveProjectNow();
   refreshUnsavedNote();
@@ -2674,6 +2740,7 @@ async function saveToDrive({ asNew = false } = {}) {
     m.meta.driveId = r.id;
     if (asNew) m.meta.fileHandle = null; // 別名で保存したら、次の上書きはこのDriveのファイルへ
     m.meta.unsaved = false;
+    m.meta.edited = false;
     await saveProjectNow();
     toast(r.fellBack ? `選んだフォルダには保存できないため、マイドライブ直下に保存しました(${fmtBytes(res.bytes.length)})` : `Googleドライブに保存しました(${fmtBytes(res.bytes.length)})`);
   } catch (e) {
@@ -3135,7 +3202,7 @@ async function openSettings() {
           const latest = txt.match(/const VERSION = "([^"]+)"/)?.[1];
           if (latest && latest !== APP_VERSION) {
             msg.textContent = `新しいバージョン ${latest} を取得しました。再読み込みします…(表示が ${latest} にならなければ、もう一度押してください)`;
-            setTimeout(() => location.reload(), 1800);
+            setTimeout(() => reloadApp(), 1800);
           } else {
             msg.textContent = `最新です(${APP_VERSION})`;
           }

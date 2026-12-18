@@ -226,6 +226,7 @@ check("写真を新規ページとして追加", true);
 /* ---------- 自動保存 → 再読み込みで復元(⑮⑰) ---------- */
 await page.waitForTimeout(1800);
 const nShapes = (await shapes(page, 0)).length;
+page.once("dialog", (d) => d.accept()); // 書き込みがあるので、ブラウザの「このサイトを再読み込みしますか?」が出る
 await page.reload();
 await page.waitForFunction(() => window.__apdf?.model?.pages?.length === 4, null, { timeout: 15000 });
 check("再読み込みしても編集内容が復元される(ページ数)", true);
