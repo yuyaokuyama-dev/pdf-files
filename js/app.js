@@ -8,7 +8,7 @@ import { Thumbs } from "./thumbs.js";
 import { Props } from "./props.js";
 import { LayerPanel } from "./layerpanel.js";
 import { exportPdf, LEVELS } from "./export.js";
-import { pageOf } from "./editdata.js";
+import { pageOf, readEdit } from "./editdata.js";
 import { buildDxf } from "./dxf.js";
 import { extractVectorPaths } from "./pdfvec.js";
 import { Toolbar, GROUPS } from "./toolbar.js";
@@ -1160,14 +1160,14 @@ async function saveProjectNow() {
   }
 }
 
-async function openProject(id, { silent = false } = {}) {
+async function openProject(id, { silent = false, srcBytes = null } = {}) {
   if (S.win?.heldElsewhere(id)) {
     // 同じファイルを2つのウィンドウで編集すると保存が上書きし合うので、開いているウィンドウを前に出す
     S.win.requestFocus(id);
     if (!silent) toast("このファイルは別のウィンドウで開いています");
     return false;
   }
-  const m = await loadProjectModel(id);
+  const m = await loadProjectModel(id, { srcBytes });
   if (!m) {
     if (!silent) toast("この端末に編集データがありません", { error: true });
     return false;
@@ -1175,17 +1175,115 @@ async function openProject(id, { silent = false } = {}) {
   setDoc(m);
   return true;
 }
-/** 端末内の編集データから DocModel を作る(表示はしない)。無ければ null */
-async function loadProjectModel(id) {
-  const data = await S.store.get("projects", id);
-  if (!data) return null;
-  for (const s of data.sources) {
-    const rec = await S.store.get("projects", "src:" + s.id);
-    if (!rec) throw new Error("保存データが壊れています");
-    s.bytes = rec.bytes;
-    S.savedSrc.add(id + s.id);
+/**
+ * 端末内の編集データから DocModel を作る(表示はしない)。無ければ null。
+ * srcBytes: 元のファイルの中身(分かっていれば)。端末内のPDF本体が読めないときに使う
+ */
+async function loadProjectModel(id, { srcBytes = null } = {}) {
+  let data;
+  try {
+    data = await S.store.get("projects", id);
+  } catch (e) {
+    console.warn("project read failed", id, e);
+    throw new Error("この端末の編集データを読み込めませんでした(ブラウザの保存データが壊れている可能性があります)。元のPDFを「PDFを開く」から開き直してください");
   }
+  if (!data) return null;
+  const missing = [];
+  for (const s of data.sources) {
+    let rec = null;
+    try {
+      rec = await S.store.get("projects", "src:" + s.id);
+    } catch (e) {
+      // Chrome/Edge は大きなデータを別ファイルに置くため、それが消えると NotFoundError になる
+      console.warn("source read failed", s.id, e);
+    }
+    if (rec?.bytes) {
+      s.bytes = rec.bytes;
+      S.savedSrc.add(id + s.id);
+    } else missing.push(s);
+  }
+  if (missing.length) await recoverSources(id, data, missing, srcBytes);
   return DocModel.restore(data, loadPdf);
+}
+
+const BROKEN_SRC = "この端末に保存していたPDF本体を読み込めませんでした。元のPDFを「PDFを開く」から開き直してください";
+/**
+ * 端末内のPDF本体(ソース)が読めないとき、元のファイルから読み直して、端末内に残っている編集内容を重ねる。
+ * 元のファイルに当たるのは最初に取り込んだPDFだけ(後から追加したPDFは戻せない)。
+ */
+async function recoverSources(id, data, missing, srcBytes) {
+  const s = missing[0];
+  if (missing.length > 1 || s !== data.sources[0]) throw new Error(BROKEN_SRC);
+  let rec = null;
+  try {
+    rec = await S.store.get("recents", id);
+  } catch {}
+  const bytes = srcBytes || (await recoverSourceBytes(rec, data.meta?.name || rec?.name || s.name));
+  if (!bytes) throw new Error(BROKEN_SRC);
+  const pdf = await loadPdf(bytes);
+  const need = Math.max(0, ...data.pages.filter((p) => p.srcId === s.id).map((p) => p.srcIndex + 1));
+  if (pdf.numPages < need) throw new Error("選んだPDFは元のファイルとページ数が違うため、編集内容を重ねられませんでした");
+  // このアプリで保存したPDF(編集用データ入り)なら、PDF内の図形は隠して端末内の編集内容を表示する(二重にならない)
+  const edit = await readEdit(pdf);
+  if (edit && edit.pages.length === pdf.numPages) s.edit = true;
+  else delete s.edit;
+  s.bytes = bytes;
+  try {
+    // 次からは普通に開けるように、読み直したPDF本体を保存し直す
+    await S.store.put("projects", { id: "src:" + s.id, bytes });
+    S.savedSrc.add(id + s.id);
+    await S.store.put("projects", { ...data, sources: data.sources.map(({ bytes: _b, ...x }) => x) });
+  } catch (e) {
+    console.warn("recovered source save failed", e);
+  }
+  toast("端末内のPDF本体が読めなかったため、元のPDFから読み直して編集内容を復元しました");
+}
+/** 元のPDFの中身を取り直す: 覚えている場所(PC) → Googleドライブ → 選んでもらう。取れなければ null */
+async function recoverSourceBytes(rec, name) {
+  const h = realHandle(rec?.fileHandle);
+  if (h) {
+    try {
+      const o = { mode: "read" };
+      if ((await h.queryPermission?.(o)) === "granted" || (await h.requestPermission?.(o)) === "granted") {
+        return new Uint8Array(await (await h.getFile()).arrayBuffer());
+      }
+    } catch (e) {
+      console.warn("recover from handle failed", e); // 元のファイルが移動・削除された
+    }
+  }
+  if (rec?.driveId && G.isConfigured() && navigator.onLine) {
+    try {
+      return (await G.downloadFile(rec.driveId)).bytes;
+    } catch (e) {
+      console.warn("recover from drive failed", e);
+    }
+  }
+  const ok = await dialog({
+    title: "元のPDFを選んでください",
+    body: `<p>「${esc(name)}」のPDF本体を、この端末の保存データから読み込めませんでした。書き込んだ注釈などの編集内容は残っています。</p><p class="note">元のPDFファイルを選ぶと、そのPDFに編集内容を重ねて開きます。</p>`,
+    buttons: [{ label: "キャンセル", value: null }, { label: "元のPDFを選ぶ", value: true, primary: true }],
+  });
+  if (!ok) return null;
+  const f = await pickOnePdf();
+  return f ? new Uint8Array(await f.arrayBuffer()) : null;
+}
+/** PDFを1つ選んでもらう(キャンセルは null) */
+async function pickOnePdf() {
+  if (canPickHandle()) {
+    try {
+      return (await pickPdfWithHandle())?.file || null;
+    } catch (e) {
+      console.warn("showOpenFilePicker", e);
+    }
+  }
+  return new Promise((resolve) => {
+    const inp = document.createElement("input");
+    inp.type = "file";
+    inp.accept = "application/pdf,.pdf";
+    inp.onchange = () => resolve(inp.files?.[0] || null);
+    inp.addEventListener("cancel", () => resolve(null));
+    inp.click();
+  });
 }
 
 async function newDocFromBytes(bytes, name, meta = {}) {
@@ -1229,7 +1327,7 @@ async function openLocalFile(file, handle = null) {
   handle = realHandle(handle);
   const bytes = new Uint8Array(await file.arrayBuffer());
   const fileKey = await contentKey(bytes);
-  if (await showSameFile({ handle, key: fileKey })) return;
+  if (await showSameFile({ handle, key: fileKey, bytes })) return;
   if (/^image\//.test(file.type)) {
     const p = await prepPhoto(file);
     newDocFromImage(p, file.name.replace(/\.[^.]+$/, "") + ".pdf", { fileKey }); // 画像はPDFで上書きできないので場所は持たない(保存は別名で)
@@ -1276,10 +1374,17 @@ async function showSameFile(target) {
     const b = busy("開いています…");
     try {
       await saveProjectNow();
-      if (await openProject(hit.id, { silent: true })) {
+      // 中身が前回と同じファイルなので、端末内のPDF本体が読めなければこのファイルで補う
+      if (await openProject(hit.id, { silent: true, srcBytes: hit.fileKey === target.key ? target.bytes : null })) {
         if (hit.unsaved) toast("保存していない編集中の内容で開きました");
         return true;
       }
+    } catch (e) {
+      // 端末内の編集データが壊れていて開けない: ファイルをそのまま開けるようにする
+      console.warn("open local data failed", e);
+      b.close();
+      const go = await confirmDialog(`「${hit.name}」の端末内の編集データを読み込めませんでした。\nファイルをそのまま開きますか?(保存していない編集内容は戻せません)`, { ok: "ファイルを開く" });
+      if (!go) return true;
     } finally {
       b.close();
     }
