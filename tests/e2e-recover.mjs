@@ -34,6 +34,8 @@ const drawAndCloseAll = async () => {
   await page.waitForTimeout(1500); // 端末内への自動保存
   await page.click("#btnFile");
   await page.locator("#menu button", { hasText: "すべて閉じる" }).click();
+  // 書き込みがあるので「保存しますか?」が出る → 保存しないで閉じる(編集は履歴に残る)
+  await page.click("dialog[open] #closeDiscard", { timeout: 10000 });
   await page.waitForFunction(() => window.__apdf.tabs.length === 0 && window.__apdf.model.pages.length === 0, null, { timeout: 15000 });
 };
 const openFromHistory = async (id) => {
@@ -81,6 +83,7 @@ check("読み直したPDF本体を保存し直す(次からは普通に開ける
 /* ---------- ② 場所が分からないファイル: 同じファイルを開き直すと、その中身で補う ---------- */
 await page.click("#btnFile");
 await page.locator("#menu button", { hasText: "すべて閉じる" }).click();
+await page.click("dialog[open] #closeDiscard", { timeout: 10000 }); // まだ元のファイルに保存していない書き込みがある
 await page.waitForFunction(() => window.__apdf.tabs.length === 0 && window.__apdf.model.pages.length === 0, null, { timeout: 15000 });
 await openPdf(page, "tests/fixtures/rotated.pdf");
 const idB = await page.evaluate(() => window.__apdf.model.meta.projectId);
@@ -93,6 +96,7 @@ check("同じファイルを開き直すと、端末内の編集内容つきで�
 /* ---------- ③ 元のファイルが分からない: 選んでもらう。キャンセルなら日本語で知らせる ---------- */
 await page.click("#btnFile");
 await page.locator("#menu button", { hasText: "すべて閉じる" }).click();
+await page.click("dialog[open] #closeDiscard", { timeout: 10000 }); // まだ元のファイルに保存していない書き込みがある
 await page.waitForFunction(() => window.__apdf.tabs.length === 0 && window.__apdf.model.pages.length === 0, null, { timeout: 15000 });
 await openFromHistory(idB);
 await page.waitForSelector("dialog[open] h2:has-text('元のPDFを選んでください')", { timeout: 15000 });

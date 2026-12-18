@@ -77,6 +77,7 @@ jobs:
           node tests/e2e-arc.mjs
           node tests/e2e-tabs.mjs
           node tests/e2e-samefile.mjs
+          node tests/e2e-closeconfirm.mjs
           node tests/e2e-recover.mjs
           node tests/e2e-manual.mjs
           node tests/e2e-pagesel.mjs
