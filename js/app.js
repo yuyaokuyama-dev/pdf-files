@@ -1404,10 +1404,13 @@ async function openLocalFile(file, handle = null) {
 async function showSameFile(target) {
   if (!S.store || (!target.handle && !target.key)) return false;
   let hit = null;
-  for (const r of await S.store.getAll("recents")) {
-    if (!(await isSameFile(r, target))) continue;
+  const recents = await S.store.getAll("recents");
+  // 場所の比較は1件ずつ待つと遅いので、まとめて調べる(返ってこないものは filekey.js で打ち切る)
+  const same = await Promise.all(recents.map((r) => isSameFile(r, target)));
+  recents.forEach((r, i) => {
+    if (!same[i]) return;
     if (!hit || S.tabs.includes(r.id) || S.win?.heldElsewhere(r.id)) hit = r; // 開いているものを優先
-  }
+  });
   if (!hit) return false;
   if (S.tabs.includes(hit.id) || hit.id === S.model.meta.projectId) {
     await switchDoc(hit.id);

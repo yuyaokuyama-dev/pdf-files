@@ -27,13 +27,24 @@ export async function pickPdfWithHandle() {
   }
 }
 
-/** 2つのハンドルが同じ場所のファイルか */
-export async function sameEntry(a, b) {
+/** 場所の比較を待つ上限(ミリ秒)。Googleドライブ(パソコン版)やネットワークドライブ上のファイルでは、比較が返ってこないことがある */
+export const SAME_ENTRY_TIMEOUT = 1500;
+
+/** 2つのハンドルが同じ場所のファイルか。比較が返ってこない・失敗したときは「違う」とみなす */
+export async function sameEntry(a, b, timeout = SAME_ENTRY_TIMEOUT) {
   if (!a || !b || typeof a.isSameEntry !== "function") return false;
+  // 同じ場所ならファイル名も同じ。名前が違えば比べるまでもない(ほとんどの履歴はここで済む)
+  if (a.name && b.name && a.name !== b.name) return false;
+  let timer;
   try {
-    return await a.isSameEntry(b);
+    return await Promise.race([
+      a.isSameEntry(b),
+      new Promise((resolve) => (timer = setTimeout(() => resolve(false), timeout))),
+    ]);
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

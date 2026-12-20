@@ -80,6 +80,7 @@ jobs:
           node tests/e2e-closeconfirm.mjs
           node tests/e2e-recover.mjs
           node tests/e2e-open-fail.mjs
+          node tests/e2e-open-hang.mjs
           node tests/e2e-manual.mjs
           node tests/e2e-pagesel.mjs
           node tests/e2e-multi.mjs
