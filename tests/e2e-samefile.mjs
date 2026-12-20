@@ -61,6 +61,17 @@ check("編集すると未保存になる", await page.evaluate(() => window.__ap
 await page.waitForTimeout(1500); // 端末内への自動保存
 await page.click("#btnFile");
 await page.locator("#menu button", { hasText: "すべて閉じる" }).click();
+// 書き込みのあるファイルは「保存しますか?」と聞く(保存 / 保存しないで閉じる / キャンセル)
+await page.waitForSelector("dialog[open] #closeDiscard", { timeout: 10000 });
+check("書き込みがあると閉じる前に「保存しますか?」と聞く", (await page.textContent("dialog[open] h2")).includes("保存しますか") && (await page.locator("dialog[open] #closeSave").isVisible()) && (await page.locator("dialog[open] .foot button", { hasText: "キャンセル" }).isVisible()));
+await page.locator("dialog[open] .foot button", { hasText: "キャンセル" }).click();
+await page.waitForTimeout(300);
+check("キャンセルすると閉じない", (await tabCount()) === 3 && (await page.evaluate(() => window.__apdf.model.pages.length)) > 0);
+await page.click("#btnFile");
+await page.locator("#menu button", { hasText: "すべて閉じる" }).click();
+await page.waitForSelector("dialog[open] #closeDiscard", { timeout: 10000 });
+check("確認ではどのファイルか名前を出す", (await page.textContent("dialog[open] .dlg-body")).includes("plan.pdf"));
+await page.click("dialog[open] #closeDiscard");
 await page.waitForFunction(() => window.__apdf.tabs.length === 0 && window.__apdf.model.pages.length === 0, null, { timeout: 15000 });
 check("すべて閉じるとタブも全て閉じて空の画面になる", await page.locator("#empty").isVisible());
 check("空の画面に「履歴から開く」がある", await page.locator("#emptyHistory").isVisible());
