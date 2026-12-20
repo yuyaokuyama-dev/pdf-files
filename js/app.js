@@ -234,7 +234,8 @@ function flushLaunch() {
       await openLocalFile(files[0].file, files[0].handle);
       if (files.length > 1) await addPdfFiles(files.slice(1).map((f) => f.file));
     } catch (e) {
-      toast(e.message, { error: true });
+      console.error("open launched file failed", e);
+      toast(openErrorText(e), { error: true });
     }
   })();
 }
@@ -667,7 +668,7 @@ function wireTopbar() {
   $("#fileOpen").onchange = async (e) => {
     const f = e.target.files[0];
     e.target.value = "";
-    if (f) await openLocalFile(f);
+    if (f) await openLocalFileSafe(f);
   };
   $("#fileAdd").onchange = async (e) => {
     const fs = [...e.target.files];
@@ -1093,10 +1094,18 @@ function remoteWindowChange({ type, ids }) {
   }
 }
 async function deleteProjectData(id) {
-  const pr = await S.store.get("projects", id);
-  for (const src of pr?.sources || []) await S.store.del("projects", "src:" + src.id);
-  await S.store.del("projects", id);
-  await S.store.del("recents", id);
+  // 端末内のデータが一部読めない(NotFoundError など)ときも、消せるものは消して先へ進む
+  const tryDo = async (what, fn) => {
+    try {
+      return await fn();
+    } catch (e) {
+      console.warn("delete project data:", what, id, e);
+    }
+  };
+  const pr = await tryDo("read", () => S.store.get("projects", id));
+  for (const src of pr?.sources || []) await tryDo("src", () => S.store.del("projects", "src:" + src.id));
+  await tryDo("project", () => S.store.del("projects", id));
+  await tryDo("recent", () => S.store.del("recents", id));
   untrackOpen(id);
 }
 async function switchDoc(id) {
@@ -1341,14 +1350,26 @@ async function newDocFromBytes(bytes, name, meta = {}) {
 /** 「PDFを開く」: ファイルの場所が分かる環境(PCのChrome/Edge)では場所付きで選ぶ */
 async function openPicker() {
   if (!canPickHandle()) return $("#fileOpen").click();
+  let r;
   try {
-    const r = await pickPdfWithHandle();
-    if (r) await openLocalFile(r.file, r.handle);
+    r = await pickPdfWithHandle();
   } catch (e) {
     console.warn("showOpenFilePicker", e);
-    $("#fileOpen").click(); // 使えなければ従来の選び方
+    return $("#fileOpen").click(); // 選ぶ画面が使えなければ従来の選び方
+  }
+  // 開く途中の失敗は、選び直させずに理由を表示する(以前はここで握りつぶされ、何も起きないように見えた)
+  if (r) await openLocalFileSafe(r.file, r.handle);
+}
+/** 端末のファイルを開く。失敗したら必ずエラーを表示する */
+async function openLocalFileSafe(file, handle = null) {
+  try {
+    await openLocalFile(file, handle);
+  } catch (e) {
+    console.error("open file failed", e);
+    toast(openErrorText(e), { error: true });
   }
 }
+const openErrorText = (e) => `ファイルを開けませんでした${e?.message ? ": " + e.message : (e?.name ? ` (${e.name})` : "")}`;
 
 const realHandle = (h) => (typeof FileSystemFileHandle !== "undefined" && h instanceof FileSystemFileHandle ? h : null);
 
@@ -1360,7 +1381,14 @@ async function openLocalFile(file, handle = null) {
   handle = realHandle(handle);
   const bytes = new Uint8Array(await file.arrayBuffer());
   const fileKey = await contentKey(bytes);
-  if (await showSameFile({ handle, key: fileKey, bytes })) return;
+  let shown = false;
+  try {
+    shown = await showSameFile({ handle, key: fileKey, bytes });
+  } catch (e) {
+    // 履歴との照合・古い履歴の片づけに失敗しても、ファイルは新しく開く(端末内の保存データが壊れている場合など)
+    console.warn("same-file check failed", e);
+  }
+  if (shown) return;
   if (/^image\//.test(file.type)) {
     const p = await prepPhoto(file);
     newDocFromImage(p, file.name.replace(/\.[^.]+$/, "") + ".pdf", { fileKey }); // 画像はPDFで上書きできないので場所は持たない(保存は別名で)
@@ -1497,7 +1525,8 @@ async function openDroppedFiles(files, handles = []) {
     try {
       await openLocalFile(f, h);
     } catch (e) {
-      toast(e.message, { error: true });
+      console.error("open dropped file failed", e);
+      toast(openErrorText(e), { error: true });
     }
   }
 }

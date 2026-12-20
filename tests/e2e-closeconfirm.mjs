@@ -61,7 +61,7 @@ await page.evaluate(async () => {
 await page.locator("#tabbar .tab.on .tab-x").click();
 await page.waitForSelector("dialog[open] #closeSave", { timeout: 10000 });
 await page.click("dialog[open] #closeSave");
-await page.waitForFunction(() => document.querySelectorAll("#tabbar .tab").length <= 1, null, { timeout: 20000 });
+await page.waitForFunction((id) => window.__apdf.model.meta.projectId === id, id1, { timeout: 20000 }); // 残りのファイルの表示まで待つ
 const saved = await page.evaluate(async () => {
   const f = await (await (await navigator.storage.getDirectory()).getFileHandle("closed-save.pdf")).getFile();
   return new TextDecoder().decode(new Uint8Array(await f.slice(0, 5).arrayBuffer()));
